@@ -1,0 +1,152 @@
+{
+  "info": {
+    "_postman_id": "5c1f2a3e-0d4b-4f0a-9c1e-demo00000001",
+    "name": "Demo API",
+    "description": "Sample collection for Mini Postman. Uses JSONPlaceholder.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "collectionName", "value": "Demo API" }
+  ],
+  "item": [
+    {
+      "name": "Posts",
+      "item": [
+        {
+          "name": "List posts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"Responds under 2s\", function () {",
+                  "  pm.expect(pm.response.responseTime).to.be.below(2000);",
+                  "});",
+                  "",
+                  "pm.test(\"Returns a non-empty array\", function () {",
+                  "  const posts = pm.response.json();",
+                  "  pm.expect(posts).to.be.an(\"array\");",
+                  "  pm.expect(posts.length).to.be.above(0);",
+                  "});",
+                  "",
+                  "pm.test(\"First post has expected shape\", function () {",
+                  "  const post = pm.response.json()[0];",
+                  "  pm.expect(post).to.have.property(\"id\");",
+                  "  pm.expect(post).to.have.property(\"title\");",
+                  "});",
+                  "",
+                  "// Save an id for the next request",
+                  "pm.environment.set(\"postId\", pm.response.json()[0].id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/posts?userId=1",
+              "host": ["{{baseUrl}}"],
+              "path": ["posts"],
+              "query": [{ "key": "userId", "value": "1" }]
+            }
+          }
+        },
+        {
+          "name": "Get post by id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test(\"Matches schema\", function () {",
+                  "  pm.response.to.have.jsonSchema({",
+                  "    type: \"object\",",
+                  "    required: [\"id\", \"userId\", \"title\", \"body\"],",
+                  "    properties: {",
+                  "      id: { type: \"number\" },",
+                  "      userId: { type: \"number\" },",
+                  "      title: { type: \"string\" },",
+                  "      body: { type: \"string\" }",
+                  "    }",
+                  "  });",
+                  "});",
+                  "",
+                  "pm.test(\"Returns the requested id\", function () {",
+                  "  pm.expect(pm.response.json().id).to.equal(1);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/posts/1",
+              "host": ["{{baseUrl}}"],
+              "path": ["posts", "1"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create post",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.environment.set(\"requestStartedAt\", Date.now());"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Status is 201\", function () {",
+              "  pm.response.to.have.status(201);",
+              "});",
+              "",
+              "pm.test(\"Echoes the title we sent\", function () {",
+              "  pm.expect(pm.response.json()).to.have.property(\"title\", \"Hello from Mini Postman\");",
+              "});",
+              "",
+              "pm.test(\"Content-Type is JSON\", function () {",
+              "  pm.response.to.have.header(\"Content-Type\");",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}" }] },
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Hello from Mini Postman\",\n  \"body\": \"Testing basic API flows\",\n  \"userId\": 1\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/posts",
+          "host": ["{{baseUrl}}"],
+          "path": ["posts"]
+        }
+      }
+    }
+  ]
+}

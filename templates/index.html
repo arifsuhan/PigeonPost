@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini Postman</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+  <script>
+    /* Apply the saved theme before first paint to avoid a flash. */
+    (function () {
+      var saved = localStorage.getItem("mp-theme");
+      var theme = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">M</span>
+      <span>Mini&nbsp;Postman</span>
+    </div>
+
+    <div class="topbar-actions">
+      <label class="field env-field">
+        <span class="field-label">Collection</span>
+        <select id="collectionSelect">
+          <option value="">No collection</option>
+        </select>
+      </label>
+      <label class="field env-field">
+        <span class="field-label">Environment</span>
+        <select id="envSelect">
+          <option value="">No environment</option>
+        </select>
+      </label>
+      <button id="editEnvBtn" class="btn ghost" title="Edit environment variables">Edit</button>
+      <button id="importBtn" class="btn ghost" title="Import a Postman collection or environment">Import</button>
+      <button id="runCollectionBtn" class="btn primary">Run collection</button>
+      <button id="exportReportBtn" class="btn ghost" disabled>Export report</button>
+      <div class="more-wrap">
+        <button id="moreBtn" class="btn ghost icon-btn" title="More tools" aria-label="More tools" aria-haspopup="true" aria-expanded="false">&#8943;</button>
+        <div id="moreMenu" class="more-menu" hidden>
+          <button id="testDataBtn" class="menu-item" type="button">Test data</button>
+          <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
+        </div>
+      </div>
+      <button id="themeToggleBtn" class="btn ghost" title="Switch between dark and light mode" aria-label="Toggle color theme">Light</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <h2>Collection</h2>
+        <button id="newCollectionBtn" class="btn small ghost" title="Create an empty collection">+ Collection</button>
+      </div>
+      <div id="collectionList" class="collection-list"></div>
+      <div id="collectionTree" class="collection-tree">
+        <p class="empty">Import a Postman collection to get started.</p>
+      </div>
+    </aside>
+
+    <section class="workspace">
+      <div class="request-pane">
+        <div class="request-line">
+          <select id="methodSelect" class="method-select">
+            <option>GET</option><option>POST</option><option>PUT</option>
+            <option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+          </select>
+          <input id="urlInput" class="url-input" type="text" placeholder="https://api.example.com/users" spellcheck="false" />
+          <button id="sendBtn" class="btn primary">Send</button>
+        </div>
+
+        <div class="tabs" id="requestTabs">
+          <button class="tab active" data-tab="headers">Headers</button>
+          <button class="tab" data-tab="body">Body</button>
+          <button class="tab" data-tab="tests">Tests</button>
+          <button class="tab" data-tab="prerequest">Pre-request</button>
+          <button class="tab" data-tab="curl">cURL</button>
+        </div>
+
+        <div class="tab-panels">
+          <div class="tab-panel active" data-panel="headers">
+            <div id="headerRows" class="header-rows"></div>
+            <button id="addHeaderBtn" class="btn small ghost">+ Add header</button>
+          </div>
+
+          <div class="tab-panel panel-stack" data-panel="body">
+            <div class="panel-toolbar">
+              <button id="formatBodyBtn" class="btn small ghost" title="Pretty-print the body as JSON">Beautify JSON</button>
+              <span class="meta" id="bodyFormatNote"></span>
+            </div>
+            <div class="code-wrap">
+              <pre id="bodyHighlight" class="code-highlight" aria-hidden="true"></pre>
+              <textarea id="bodyInput" class="code" spellcheck="false" placeholder='{ "name": "Ada" }'></textarea>
+            </div>
+          </div>
+
+          <div class="tab-panel panel-stack" data-panel="tests">
+            <div class="panel-toolbar">
+              <button id="starterTestsBtn" class="btn small ghost" title="Insert a starter test script">Insert starter tests</button>
+              <span class="meta">Runs after Send and Run collection</span>
+            </div>
+            <textarea id="testsInput" class="code" spellcheck="false" placeholder='pm.test("Status is 2xx", () => { pm.expect(pm.response.code).to.be.within(200, 299); });'></textarea>
+          </div>
+
+          <div class="tab-panel" data-panel="prerequest">
+            <textarea id="preInput" class="code" spellcheck="false" placeholder="// runs before the request"></textarea>
+          </div>
+
+          <div class="tab-panel" data-panel="curl">
+            <div class="curl-head">
+              <span id="curlEnvLabel" class="meta">No environment</span>
+              <button id="copyCurlBtn" class="btn small ghost">Copy</button>
+            </div>
+            <pre id="curlOutput" class="curl-output">Select a request to see its cURL command.</pre>
+          </div>
+        </div>
+      </div>
+
+      <div class="response-pane">
+        <div class="response-head">
+          <div class="status-line">
+            <span id="statusChip" class="status-chip muted">No response</span>
+            <span id="timeLabel" class="meta"></span>
+            <span id="sizeLabel" class="meta"></span>
+          </div>
+          <div class="tabs" id="responseTabs">
+            <button class="tab active" data-rtab="body">Body</button>
+            <button class="tab" data-rtab="headers">Headers</button>
+            <button class="tab" data-rtab="tests">Test results</button>
+            <button class="tab" data-rtab="logs">Logs</button>
+          </div>
+        </div>
+
+        <div class="response-panels">
+          <pre id="responseBody" class="output"></pre>
+          <div id="responseHeaders" class="output"></div>
+          <div id="testResults" class="output"></div>
+          <pre id="consoleLogs" class="output"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- New request -->
+  <div id="requestModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>New request</h3>
+        <button class="icon-btn" data-close="requestModal">✕</button>
+      </div>
+
+      <div class="modal-row">
+        <label class="field">
+          <span class="field-label">Name</span>
+          <input id="newReqName" type="text" placeholder="Get user" spellcheck="false" />
+        </label>
+        <label class="field">
+          <span class="field-label">Folder</span>
+          <select id="newReqFolder"></select>
+        </label>
+      </div>
+
+      <div class="tabs modal-tabs" id="newReqTabs">
+        <button class="tab active" type="button" data-nrmode="manual">Manual</button>
+        <button class="tab" type="button" data-nrmode="curl">Import cURL</button>
+      </div>
+
+      <div class="modal-panels">
+        <div class="tab-panel active" data-nrpanel="manual">
+          <div class="request-line compact">
+            <select id="newReqMethod" class="method-select">
+              <option>GET</option><option>POST</option><option>PUT</option>
+              <option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
+            </select>
+            <input id="newReqUrl" type="text" placeholder="https://api.example.com/users" spellcheck="false" />
+          </div>
+          <label class="field">
+            <span class="field-label">Headers — one per line, <code>Key: Value</code></span>
+            <textarea id="newReqHeaders" class="code mini" spellcheck="false" placeholder="Accept: application/json"></textarea>
+          </label>
+          <label class="field">
+            <span class="field-label">Raw body</span>
+            <textarea id="newReqBody" class="code mini" spellcheck="false" placeholder='{ "name": "Ada" }'></textarea>
+          </label>
+        </div>
+
+        <div class="tab-panel" data-nrpanel="curl">
+          <textarea id="newReqCurl" class="code" spellcheck="false" placeholder="curl 'https://api.example.com/users' -H 'Accept: application/json'"></textarea>
+          <p class="hint">Paste a cURL command. Method, URL, headers and body are read when you create the request.</p>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button class="btn ghost" data-close="requestModal">Cancel</button>
+        <button id="createRequestBtn" class="btn primary">Create request</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Environment editor -->
+  <div id="envModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Environment variables</h3>
+        <button class="icon-btn" data-close="envModal">✕</button>
+      </div>
+      <label class="field">
+        <span class="field-label">Name</span>
+        <input id="envName" type="text" placeholder="Staging" />
+      </label>
+      <div id="envRows" class="env-rows"></div>
+      <button id="addEnvVarBtn" class="btn small ghost">+ Add variable</button>
+      <div class="modal-foot">
+        <button id="deleteEnvBtn" class="btn ghost danger" hidden>Delete environment</button>
+        <button class="btn ghost" data-close="envModal">Cancel</button>
+        <button id="saveEnvBtn" class="btn primary">Save environment</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Test data -->
+  <div id="testDataModal" class="modal" hidden>
+    <div class="modal-card wider">
+      <div class="modal-head">
+        <h3>Test data</h3>
+        <button class="icon-btn" data-close="testDataModal">✕</button>
+      </div>
+
+      <div class="dataset-layout">
+        <aside class="dataset-side">
+          <div class="dataset-side-head">
+            <span class="field-label">Datasets</span>
+            <button id="newDatasetBtn" class="btn small ghost">+ New</button>
+          </div>
+          <div id="datasetList" class="dataset-list"></div>
+        </aside>
+
+        <div class="dataset-main">
+          <div class="modal-row">
+            <label class="field">
+              <span class="field-label">Name</span>
+              <input id="datasetName" type="text" placeholder="Checkout customers" />
+            </label>
+            <label class="field">
+              <span class="field-label">Generate with</span>
+              <select id="datasetMode">
+                <option value="manual">Manual input</option>
+                <option value="script">Script</option>
+                <option value="regex">Regex</option>
+                <option value="rule">Rule</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="ds-config" data-ds-config="manual">
+            <p class="hint">Edit the grid below directly, or use <b>+ Field</b> / <b>+ Row</b>.</p>
+          </div>
+
+          <div class="ds-config" data-ds-config="script" hidden>
+            <label class="field">
+              <span class="field-label">Script — return an array of objects</span>
+              <textarea id="datasetScript" class="code mini" spellcheck="false">return [
+  { name: "Ada", email: "ada@example.com" },
+  { name: "Grace", email: "grace@example.com" }
+];</textarea>
+            </label>
+            <p class="hint">Runs in your browser with plain JavaScript; <code>pm</code> is not available here.</p>
+          </div>
+
+          <div class="ds-config" data-ds-config="regex" hidden>
+            <div class="modal-row three">
+              <label class="field">
+                <span class="field-label">Pattern</span>
+                <input id="datasetRegex" type="text" spellcheck="false" value="[\\w.+-]+@[\\w-]+\\.[\\w.]+" />
+              </label>
+              <label class="field">
+                <span class="field-label">Flags</span>
+                <input id="datasetRegexFlags" type="text" spellcheck="false" value="g" />
+              </label>
+              <label class="field">
+                <span class="field-label">Field name</span>
+                <input id="datasetRegexField" type="text" spellcheck="false" value="email" />
+              </label>
+            </div>
+            <label class="field">
+              <span class="field-label">Sample text — every match becomes a row</span>
+              <textarea id="datasetSample" class="code mini" spellcheck="false" placeholder="ada@example.com, grace@example.com"></textarea>
+            </label>
+          </div>
+
+          <div class="ds-config" data-ds-config="rule" hidden>
+            <div class="modal-row three">
+              <label class="field">
+                <span class="field-label">Field name</span>
+                <input id="datasetRuleField" type="text" spellcheck="false" value="email" />
+              </label>
+              <label class="field">
+                <span class="field-label">Rule</span>
+                <select id="datasetRule">
+                  <option value="email">Email</option>
+                  <option value="fullName">Full name</option>
+                  <option value="firstName">First name</option>
+                  <option value="username">Username</option>
+                  <option value="phone">Phone</option>
+                  <option value="uuid">UUID</option>
+                  <option value="integer">Integer</option>
+                  <option value="decimal">Decimal</option>
+                  <option value="boolean">Boolean</option>
+                  <option value="date">Date (YYYY-MM-DD)</option>
+                  <option value="word">Word</option>
+                  <option value="sentence">Sentence</option>
+                  <option value="url">URL</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Rows</span>
+                <input id="datasetRuleCount" type="text" inputmode="numeric" value="5" />
+              </label>
+            </div>
+          </div>
+
+          <div class="ds-actions">
+            <button id="generateDatasetBtn" class="btn small">Generate</button>
+            <button id="addDatasetFieldBtn" class="btn small ghost">+ Field</button>
+            <button id="addDatasetRowBtn" class="btn small ghost">+ Row</button>
+            <span id="datasetCount" class="meta"></span>
+          </div>
+
+          <div id="datasetGrid" class="dataset-grid"></div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="deleteDatasetBtn" class="btn ghost danger" hidden>Delete dataset</button>
+        <button class="btn ghost" data-close="testDataModal">Close</button>
+        <button id="saveDatasetBtn" class="btn primary">Save dataset</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Test matrix -->
+  <div id="testMatrixModal" class="modal" hidden>
+    <div class="modal-card wider">
+      <div class="modal-head">
+        <h3>Test matrix</h3>
+        <button class="icon-btn" data-close="testMatrixModal">✕</button>
+      </div>
+
+      <div class="dataset-layout">
+        <aside class="dataset-side">
+          <div class="dataset-side-head">
+            <span class="field-label">Matrices</span>
+            <button id="newMatrixBtn" class="btn small ghost">+ New</button>
+          </div>
+          <div id="matrixList" class="dataset-list"></div>
+        </aside>
+
+        <div class="dataset-main">
+          <div class="modal-row">
+            <label class="field">
+              <span class="field-label">Name</span>
+              <input id="matrixName" type="text" placeholder="Checkout matrix" />
+            </label>
+            <label class="field">
+              <span class="field-label">Collection</span>
+              <select id="matrixCollection"></select>
+            </label>
+          </div>
+          <div class="modal-row">
+            <label class="field">
+              <span class="field-label">Test data</span>
+              <select id="matrixDataset"></select>
+            </label>
+            <label class="field">
+              <span class="field-label">Table</span>
+              <span id="matrixInfo" class="meta">Select a collection and dataset</span>
+            </label>
+          </div>
+
+          <div class="ds-actions">
+            <button id="buildMatrixBtn" class="btn small">Build table</button>
+            <span class="meta">Cells are free text — expected status, notes, or a value to check.</span>
+          </div>
+
+          <div id="matrixGrid" class="matrix-grid">
+            <p class="empty">Pick a collection and test data to build the matrix.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="deleteMatrixBtn" class="btn ghost danger" hidden>Delete matrix</button>
+        <button class="btn ghost" data-close="testMatrixModal">Close</button>
+        <button id="saveMatrixBtn" class="btn primary">Save matrix</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Report -->
+  <div id="reportModal" class="modal" hidden>
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Test run report</h3>
+        <button class="icon-btn" data-close="reportModal">✕</button>
+      </div>
+      <div id="reportSummary" class="report-summary"></div>
+      <div id="reportTable" class="report-table-wrap"></div>
+      <div class="modal-foot">
+        <button id="exportJsonBtn" class="btn ghost">Export JSON</button>
+        <button id="exportHtmlBtn" class="btn ghost">Export HTML</button>
+        <button class="btn primary" data-close="reportModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <input id="importFile" type="file" accept=".json,application/json" hidden />
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
