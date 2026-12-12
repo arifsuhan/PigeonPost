@@ -63,6 +63,19 @@
 
     <section class="workspace">
       <div class="request-pane">
+        <div class="open-tabs">
+          <button id="tabsLeftBtn" class="tabs-scroll" type="button" title="Scroll tabs left" aria-label="Scroll tabs left">&#8249;</button>
+          <div id="openTabs" class="tabs-strip"><span class="tabs-empty">No open requests</span></div>
+          <button id="tabsRightBtn" class="tabs-scroll" type="button" title="Scroll tabs right" aria-label="Scroll tabs right">&#8250;</button>
+          <div class="more-wrap">
+            <button id="tabMoreBtn" class="icon-btn tab-more" type="button" title="Tab actions" aria-label="Tab actions" aria-haspopup="true" aria-expanded="false" disabled>&#8943;</button>
+            <div id="tabMoreMenu" class="more-menu" hidden>
+              <button id="closeOtherTabsBtn" class="menu-item" type="button">Close other tabs</button>
+              <button id="closeAllTabsBtn" class="menu-item" type="button">Close all tabs</button>
+            </div>
+          </div>
+        </div>
+
         <div class="request-line">
           <select id="methodSelect" class="method-select">
             <option>GET</option><option>POST</option><option>PUT</option>
@@ -70,6 +83,7 @@
           </select>
           <input id="urlInput" class="url-input" type="text" placeholder="https://api.example.com/users" spellcheck="false" />
           <button id="sendBtn" class="btn primary">Send</button>
+          <button id="saveBtn" class="btn ghost" title="Save this request to its collection">Save</button>
         </div>
 
         <div class="tabs" id="requestTabs">

@@ -25,6 +25,10 @@ const state = {
   datasetDraft: null,
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
+  collectionCache: {},        // id -> raw collection (shared by tabs)
+  tabs: [],                   // open requests: { id, collectionId, collectionName, item }
+  activeTabId: null,
+  tabSeq: 0,
 };
 
 /* ------------------------------------------------------------------ */
@@ -220,11 +224,17 @@ async function deleteCollection(id, name) {
   if (!window.confirm(`Delete collection "${name}"? This removes it from this app and cannot be undone.`)) return;
   try {
     await api(`/api/collections/${id}`, { method: "DELETE" });
+    delete state.collectionCache[id];
+    state.tabs = state.tabs.filter((tab) => tab.collectionId !== id);
     if (state.activeCollection?.id === id) {
       state.activeCollection = null;
       state.selected = null;
+      state.activeTabId = null;
       clearEditor();
       renderTree();
+      renderTabs();
+    } else {
+      renderTabs();
     }
     await loadCollections();
     toast(`Deleted "${name}"`);
@@ -233,14 +243,23 @@ async function deleteCollection(id, name) {
   }
 }
 
+async function collectionRaw(id) {
+  if (id && state.collectionCache[id]) return state.collectionCache[id];
+  const raw = await api(`/api/collections/${id}`);
+  state.collectionCache[id] = raw;
+  return raw;
+}
+
 async function selectCollection(id) {
   try {
-    const raw = await api(`/api/collections/${id}`);
+    const raw = await collectionRaw(id);
     const summary = state.collections.find((c) => c.id === id);
     state.activeCollection = { id, name: summary?.name || raw.info?.name || "Collection", raw };
     state.selected = null;
+    state.activeTabId = null;
     renderCollectionList();
     renderTree();
+    renderTabs();
     clearEditor();
   } catch (err) {
     toast(err.message, true);
@@ -301,6 +320,9 @@ function renderItems(items, depth, container, path) {
       renderFolder(item, depth, container, [...path, item.name || "Folder"]);
     } else if (item.request) {
       const method = (item.request.method || "GET").toUpperCase();
+      const rowWrap = document.createElement("div");
+      rowWrap.className = "tree-row" + (state.selected === item ? " active" : "");
+
       const btn = document.createElement("button");
       btn.className = "request-item" + (state.selected === item ? " active" : "");
       btn.style.paddingLeft = `${10 + depth * 16}px`;
@@ -308,8 +330,12 @@ function renderItems(items, depth, container, path) {
       btn.innerHTML =
         `<span class="method m-${esc(method)}">${esc(method)}</span>` +
         `<span class="req-name">${esc(item.name || "Request")}</span>`;
-      btn.addEventListener("click", () => selectRequest(item));
-      container.appendChild(btn);
+      btn.addEventListener("click", () => openTab(item));
+      rowWrap.appendChild(btn);
+      rowWrap.appendChild(buildItemMenu(`request "${item.name || "Request"}"`, [
+        { label: "Delete request", danger: true, run: () => deleteRequest(item) },
+      ]));
+      container.appendChild(rowWrap);
     }
   }
 }
@@ -353,6 +379,9 @@ function renderFolder(folder, depth, container, path) {
     createFolder(folder);
   });
   head.appendChild(add);
+  head.appendChild(buildItemMenu(`folder "${folder.name || "Folder"}"`, [
+    { label: "Delete folder", danger: true, run: () => deleteFolder(folder) },
+  ]));
   wrap.appendChild(head);
 
   if (!collapsed) {
@@ -363,6 +392,230 @@ function renderFolder(folder, depth, container, path) {
   }
 
   container.appendChild(wrap);
+}
+
+/* Row actions: the “…” menu on every request and folder ------------- */
+function closeRowMenus() {
+  $$(".row-menu").forEach((menu) => { menu.hidden = true; });
+}
+
+function buildItemMenu(label, actions) {
+  const wrap = document.createElement("div");
+  wrap.className = "row-menu-wrap";
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "row-more";
+  btn.innerHTML = "&#8943;";
+  btn.title = `More actions for ${label}`;
+  btn.setAttribute("aria-label", `More actions for ${label}`);
+  btn.setAttribute("aria-haspopup", "true");
+
+  const menu = document.createElement("div");
+  menu.className = "row-menu";
+  menu.hidden = true;
+
+  for (const action of actions) {
+    const itemBtn = document.createElement("button");
+    itemBtn.type = "button";
+    itemBtn.className = "menu-item" + (action.danger ? " danger" : "");
+    itemBtn.textContent = action.label;
+    itemBtn.addEventListener("click", () => {
+      menu.hidden = true;
+      action.run();
+    });
+    menu.appendChild(itemBtn);
+  }
+
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = menu.hidden;
+    closeRowMenus();
+    if (!open) { btn.setAttribute("aria-expanded", "false"); return; }
+
+    menu.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    // Fixed placement keeps the menu visible inside the scrolling tree.
+    const rect = btn.getBoundingClientRect();
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
+    const top = rect.bottom + 4 + height > window.innerHeight - 8
+      ? Math.max(8, rect.top - height - 4)
+      : rect.bottom + 4;
+    menu.style.top = `${top}px`;
+    menu.style.left = `${Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))}px`;
+  });
+
+  wrap.append(btn, menu);
+  return wrap;
+}
+
+function removeNodeFromTree(items, target) {
+  for (let index = 0; index < items.length; index += 1) {
+    if (items[index] === target) { items.splice(index, 1); return true; }
+    if (Array.isArray(items[index].item) && removeNodeFromTree(items[index].item, target)) return true;
+  }
+  return false;
+}
+
+function requestsInNode(node) {
+  const out = [];
+  const walk = (items) => {
+    for (const item of items || []) {
+      if (Array.isArray(item.item)) walk(item.item);
+      else if (item.request) out.push(item);
+    }
+  };
+  walk(node.item || []);
+  return out;
+}
+
+function deleteRequest(item) {
+  const items = state.activeCollection?.raw?.item || [];
+  const name = item.name || "Request";
+  if (!window.confirm(`Delete request "${name}"? This cannot be undone.`)) return;
+  if (!removeNodeFromTree(items, item)) { toast("Request not found", true); return; }
+  const openIds = state.tabs.filter((tab) => tab.item === item).map((tab) => tab.id);
+  if (openIds.length) closeTabs(openIds);
+  renderTree();
+  renderCollectionList();
+  markDirty();
+  toast(`Deleted request "${name}"`);
+}
+
+function deleteFolder(folder) {
+  const items = state.activeCollection?.raw?.item || [];
+  const name = folder.name || "Folder";
+  const count = requestsInNode(folder).length;
+  const detail = count ? ` It holds ${count} request${count === 1 ? "" : "s"}.` : "";
+  if (!window.confirm(`Delete folder "${name}"?${detail} This cannot be undone.`)) return;
+  if (!removeNodeFromTree(items, folder)) { toast("Folder not found", true); return; }
+  const removed = new Set(requestsInNode(folder));
+  const openIds = state.tabs.filter((tab) => removed.has(tab.item)).map((tab) => tab.id);
+  if (openIds.length) closeTabs(openIds);
+  renderTree();
+  renderCollectionList();
+  markDirty();
+  toast(`Deleted folder "${name}"`);
+}
+
+/* Open request tabs -------------------------------------------------- */
+function scrollActiveTabIntoView() {
+  const strip = $("#openTabs");
+  const active = strip?.querySelector(".open-tab.active");
+  if (!strip || !active) return;
+  const left = active.offsetLeft;
+  const right = left + active.offsetWidth;
+  if (left < strip.scrollLeft) strip.scrollLeft = Math.max(0, left - 8);
+  else if (right > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = right - strip.clientWidth + 8;
+}
+
+function renderTabs() {
+  const strip = $("#openTabs");
+  if (!strip) return;
+  strip.innerHTML = "";
+
+  if (!state.tabs.length) {
+    const empty = document.createElement("span");
+    empty.className = "tabs-empty";
+    empty.textContent = "No open requests";
+    strip.appendChild(empty);
+  }
+
+  for (const tab of state.tabs) {
+    const el = document.createElement("div");
+    el.className = "open-tab" + (tab.id === state.activeTabId ? " active" : "");
+    el.title = `${tab.collectionName} / ${tab.item.name || "Request"}`;
+
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "open-tab-label";
+    label.textContent = tab.item.name || "Request";
+    label.addEventListener("click", () => activateTab(tab.id));
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "open-tab-close";
+    close.innerHTML = "&#10005;";
+    close.title = "Close tab";
+    close.setAttribute("aria-label", `Close tab ${tab.item.name || "Request"}`);
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeTabs([tab.id]);
+    });
+
+    el.append(label, close);
+    strip.appendChild(el);
+  }
+
+  const moreBtn = $("#tabMoreBtn");
+  if (moreBtn) moreBtn.disabled = !state.tabs.length;
+  const othersBtn = $("#closeOtherTabsBtn");
+  const allBtn = $("#closeAllTabsBtn");
+  if (othersBtn) othersBtn.disabled = state.tabs.length < 2;
+  if (allBtn) allBtn.disabled = !state.tabs.length;
+
+  scrollActiveTabIntoView();
+}
+
+async function openTab(item) {
+  if (!state.activeCollection) return;
+  const existing = state.tabs.find(
+    (tab) => tab.item === item && tab.collectionId === state.activeCollection.id,
+  );
+  if (existing) { await activateTab(existing.id); return; }
+
+  state.tabSeq += 1;
+  const tab = {
+    id: state.tabSeq,
+    collectionId: state.activeCollection.id,
+    collectionName: state.activeCollection.name,
+    item,
+  };
+  state.tabs.push(tab);
+  await activateTab(tab.id);
+}
+
+async function activateTab(id) {
+  const tab = state.tabs.find((entry) => entry.id === id);
+  if (!tab) return;
+  if (state.activeCollection?.id !== tab.collectionId) {
+    await selectCollection(tab.collectionId);
+  }
+  state.activeTabId = tab.id;
+  state.selected = tab.item;
+  renderCollectionList();
+  renderTree();
+  renderTabs();
+  loadRequestIntoEditor(tab.item);
+}
+
+function closeTabs(ids) {
+  const doomed = new Set(ids);
+  if (!doomed.size) return;
+  const activeClosed = state.tabs.some((tab) => tab.id === state.activeTabId && doomed.has(tab.id));
+  state.tabs = state.tabs.filter((tab) => !doomed.has(tab.id));
+
+  if (!activeClosed) { renderTabs(); return; }
+
+  state.activeTabId = null;
+  state.selected = null;
+  clearEditor();
+  renderTree();
+  renderTabs();
+
+  const next = state.tabs[state.tabs.length - 1];
+  if (next) activateTab(next.id);
+}
+
+function closeOtherTabs() {
+  const active = state.tabs.find((tab) => tab.id === state.activeTabId);
+  if (!active) return;
+  closeTabs(state.tabs.filter((tab) => tab.id !== active.id).map((tab) => tab.id));
+}
+
+function closeAllTabs() {
+  closeTabs(state.tabs.map((tab) => tab.id));
 }
 
 function flattenRequests(items, path = []) {
@@ -679,7 +932,7 @@ function createRequestFromModal() {
 
   hideModal("requestModal");
   renderTree();
-  selectRequest(item);
+  openTab(item);
   markDirty();
   toast(`Request "${name}" created`);
 }
@@ -722,10 +975,7 @@ function setScript(item, listen, code) {
   event.script.exec = code.split("\n");
 }
 
-function selectRequest(item) {
-  state.selected = item;
-  renderTree();
-
+function loadRequestIntoEditor(item) {
   const req = item.request || {};
   $("#methodSelect").value = (req.method || "GET").toUpperCase();
   $("#urlInput").value = rawUrl(req.url);
@@ -835,19 +1085,34 @@ function syncHeaders() {
 function markDirty() {
   renderCurl();
   clearTimeout(state.saveTimer);
-  state.saveTimer = setTimeout(saveCollection, 700);
+  const col = state.activeCollection;
+  if (!col) return;
+  state.saveTimer = setTimeout(() => saveCollection(col), 700);
 }
 
-async function saveCollection() {
-  if (!state.activeCollection) return;
+async function saveCollection(col = state.activeCollection) {
+  if (!col) return false;
   try {
-    await api(`/api/collections/${state.activeCollection.id}`, {
+    await api(`/api/collections/${col.id}`, {
       method: "PUT",
-      body: JSON.stringify({ collection: state.activeCollection.raw }),
+      body: JSON.stringify({ collection: col.raw }),
     });
+    return true;
   } catch (err) {
     toast(`Save failed: ${err.message}`, true);
+    return false;
   }
+}
+
+async function saveCurrentRequest() {
+  if (!state.selected) {
+    toast("Open a request first", true);
+    return;
+  }
+  clearTimeout(state.saveTimer);
+  const name = state.selected.name || "Request";
+  const ok = await saveCollection(state.activeCollection);
+  if (ok) toast(`Saved "${name}"`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2346,6 +2611,31 @@ function wireTheme() {
   });
 }
 
+function wireTabMenu() {
+  const btn = $("#tabMoreBtn");
+  const menu = $("#tabMoreMenu");
+  if (!btn || !menu) return;
+  const close = () => {
+    menu.hidden = true;
+    btn.setAttribute("aria-expanded", "false");
+  };
+  btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+  });
+  menu.addEventListener("click", (event) => {
+    if (event.target.closest(".menu-item")) close();
+  });
+  document.addEventListener("click", (event) => {
+    if (!menu.hidden && !event.target.closest(".more-wrap")) close();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") close();
+  });
+}
+
 function closeMoreMenu() {
   const menu = $("#moreMenu");
   const btn = $("#moreBtn");
@@ -2382,6 +2672,25 @@ function init() {
   wireTheme();
 
   $("#sendBtn").addEventListener("click", sendCurrent);
+  $("#saveBtn").addEventListener("click", saveCurrentRequest);
+
+  $("#tabsLeftBtn").addEventListener("click", () => {
+    $("#openTabs").scrollBy({ left: -180, behavior: "smooth" });
+  });
+  $("#tabsRightBtn").addEventListener("click", () => {
+    $("#openTabs").scrollBy({ left: 180, behavior: "smooth" });
+  });
+  wireTabMenu();
+  $("#closeOtherTabsBtn").addEventListener("click", closeOtherTabs);
+  $("#closeAllTabsBtn").addEventListener("click", closeAllTabs);
+
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".row-menu-wrap")) closeRowMenus();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeRowMenus();
+  });
+  document.addEventListener("scroll", closeRowMenus, true);
   $("#runCollectionBtn").addEventListener("click", runCollection);
   $("#exportReportBtn").addEventListener("click", () => showModal("reportModal"));
   $("#exportJsonBtn").addEventListener("click", exportJson);
@@ -2405,8 +2714,10 @@ function init() {
     if (id) { selectCollection(id); return; }
     state.activeCollection = null;
     state.selected = null;
+    state.activeTabId = null;
     renderCollectionList();
     renderTree();
+    renderTabs();
     clearEditor();
   });
 

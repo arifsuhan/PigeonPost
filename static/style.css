@@ -646,6 +646,125 @@ textarea.code {
 .toast[hidden] { display: none; }
 .toast.error { border-left-color: var(--red); }
 
+/* ---------------- Open request tabs ---------------- */
+.open-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.tabs-strip {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.tabs-strip::-webkit-scrollbar { height: 6px; }
+.tabs-strip::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+.tabs-empty { color: var(--muted); font-size: 12px; padding: 4px 6px; }
+
+.open-tab {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  max-width: 190px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.open-tab.active { border-color: var(--accent); background: var(--accent-soft); }
+.open-tab-label {
+  max-width: 160px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 5px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.open-tab.active .open-tab-label { color: var(--text); font-weight: 600; }
+.open-tab-close {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+  padding: 6px 7px 6px 2px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.open-tab-close:hover { color: var(--red); }
+
+.tabs-scroll {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 3px 5px;
+  border-radius: 5px;
+  font-size: 15px;
+  line-height: 1;
+}
+.tabs-scroll:hover { color: var(--text); background: var(--hover); }
+.tab-more { flex: 0 0 auto; }
+.tab-more:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* ---------------- Tree row “…” menus ---------------- */
+.tree-row { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.tree-row.active { background: var(--accent-soft); }
+.tree-row .request-item { flex: 1; min-width: 0; }
+.tree-row .request-item:hover { background: transparent; }
+.tree-row:hover { background: var(--panel-2); }
+
+.row-menu-wrap { position: relative; flex: 0 0 auto; }
+.row-more {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0;
+}
+.tree-row:hover .row-more,
+.folder-head:hover .row-more,
+.row-more:focus-visible { opacity: 1; }
+.row-more:hover { color: var(--text); background: var(--hover); }
+
+.row-menu {
+  position: fixed;
+  z-index: 70;
+  min-width: 150px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+.row-menu[hidden] { display: none; }
+.menu-item.danger { color: var(--red); }
+.menu-item.danger:hover { background: rgba(248, 81, 73, 0.12); }
+.menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+
 @media (max-width: 860px) {
   .layout { grid-template-columns: 220px 1fr; }
   .modal-row, .modal-row.three { grid-template-columns: 1fr; }

@@ -110,7 +110,11 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Create a collection | **+ Collection** in the sidebar header |
 | Create a folder / subfolder | **+ Folder** in the tree, or **+** on any folder row to add a folder inside it |
 | Create a request | **+ Request** in the tree — fill the form, or switch to **Import cURL** and paste a command |
-| Select a request | Left sidebar tree (folders nest and collapse) |
+| Open a request | Left sidebar tree (folders nest and collapse). Each request opens in its own tab, so you can keep several open |
+| Switch between open requests | Click a tab above the request bar; use ‹ / › to scroll the tab strip when it is full |
+| Close tabs | ✕ on a tab, or **⋯** at the end of the tab strip → **Close other tabs** / **Close all tabs** |
+| Save a request | **Save** beside **Send** (changes also save automatically) |
+| Delete a request or folder | **⋯** beside the request or folder row → **Delete request** / **Delete folder** |
 | Collapse / expand a folder | Click the folder row |
 | Switch dark / light mode | **Light** / **Dark** button in the top bar |
 | Change method / URL | Top request bar |
@@ -119,7 +123,7 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Edit test script | **Tests** tab |
 | Edit pre-request script | **Pre-request** tab |
 | Send one request | **Send** |
-| Switch the active collection | **Collection** dropdown in the top bar; the sidebar shows only the selected collection |
+| Switch the active collection | **Collection** dropdown in the top bar; the sidebar shows only the selected collection. Open tabs stay, and clicking a tab of another collection switches back to it |
 | Colour-code and beautify a JSON body | **Beautify JSON** in the **Body** tab; the editor is syntax-highlighted as you type |
 | Read a highlighted response | **Body** tab is auto-prettified with JSON colours; **Headers** shows coloured keys/values |
 | Add a starter test script | **Insert starter tests** in the **Tests** tab (new requests get one automatically) |
@@ -134,7 +138,7 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Export results | **Export JSON** / **Export HTML** in the report |
 | Manage variables | **Environment** dropdown + **Edit** |
 
-Changes to requests and scripts save automatically (debounced) back to `data/collections.json`. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
+Changes to requests and scripts save automatically (debounced) back to `data/collections.json`; **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
 
 ### Test data modes
 
