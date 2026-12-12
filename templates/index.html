@@ -35,6 +35,7 @@
         </select>
       </label>
       <button id="editEnvBtn" class="btn ghost" title="Edit environment variables">Edit</button>
+      <button id="renameEnvBtn" class="btn ghost" title="Rename the selected environment">Rename</button>
       <button id="importBtn" class="btn ghost" title="Import a Postman collection or environment">Import</button>
       <button id="runCollectionBtn" class="btn primary">Run collection</button>
       <button id="exportReportBtn" class="btn ghost" disabled>Export report</button>
@@ -43,6 +44,7 @@
         <div id="moreMenu" class="more-menu" hidden>
           <button id="testDataBtn" class="menu-item" type="button">Test data</button>
           <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
+          <button id="exportBtn" class="menu-item" type="button">Export…</button>
         </div>
       </div>
       <button id="themeToggleBtn" class="btn ghost" title="Switch between dark and light mode" aria-label="Toggle color theme">Light</button>
@@ -115,11 +117,16 @@
             <div class="panel-toolbar">
               <button id="starterTestsBtn" class="btn small ghost" title="Insert a starter test script">Insert starter tests</button>
               <span class="meta">Runs after Send and Run collection</span>
+              <button id="fullscreenTestsBtn" class="btn small ghost fullscreen-btn" type="button" title="Show the Tests editor full screen">Full screen</button>
             </div>
             <textarea id="testsInput" class="code" spellcheck="false" placeholder='pm.test("Status is 2xx", () => { pm.expect(pm.response.code).to.be.within(200, 299); });'></textarea>
           </div>
 
-          <div class="tab-panel" data-panel="prerequest">
+          <div class="tab-panel panel-stack" data-panel="prerequest">
+            <div class="panel-toolbar">
+              <span class="meta">Runs before Send</span>
+              <button id="fullscreenPreBtn" class="btn small ghost fullscreen-btn" type="button" title="Show the Pre-request editor full screen">Full screen</button>
+            </div>
             <textarea id="preInput" class="code" spellcheck="false" placeholder="// runs before the request"></textarea>
           </div>
 
@@ -421,11 +428,43 @@
         <button class="icon-btn" data-close="reportModal">✕</button>
       </div>
       <div id="reportSummary" class="report-summary"></div>
+      <p class="hint report-hint">Click a request row to see its test results and response.</p>
       <div id="reportTable" class="report-table-wrap"></div>
       <div class="modal-foot">
         <button id="exportJsonBtn" class="btn ghost">Export JSON</button>
         <button id="exportHtmlBtn" class="btn ghost">Export HTML</button>
         <button class="btn primary" data-close="reportModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export -->
+  <div id="exportModal" class="modal" hidden>
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Export</h3>
+        <button class="icon-btn" data-close="exportModal">✕</button>
+      </div>
+      <p class="hint">Choose the collections and environments to export. Each item becomes one Postman JSON file.</p>
+      <div class="export-grid">
+        <section class="export-block">
+          <div class="export-head">
+            <h4>Collections</h4>
+            <button id="exportAllCollectionsBtn" class="btn small ghost" type="button">Select all</button>
+          </div>
+          <div id="exportCollectionList" class="export-list"></div>
+        </section>
+        <section class="export-block">
+          <div class="export-head">
+            <h4>Environments</h4>
+            <button id="exportAllEnvironmentsBtn" class="btn small ghost" type="button">Select all</button>
+          </div>
+          <div id="exportEnvironmentList" class="export-list"></div>
+        </section>
+      </div>
+      <div class="modal-foot">
+        <button class="btn ghost" type="button" data-close="exportModal">Cancel</button>
+        <button id="exportSelectedBtn" class="btn primary" type="button">Export selected</button>
       </div>
     </div>
   </div>

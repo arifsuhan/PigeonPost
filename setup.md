@@ -131,11 +131,16 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Build a test matrix | **Test matrix** in the **⋯ More** menu — link a collection's APIs to generated data cases |
 | Run every request in order | **Run collection** |
 | Copy a ready-to-run cURL command | **cURL** tab (resolved with the active environment) |
+| Rename a collection | ✎ next to the selected collection name in the sidebar |
+| Rename an environment | **Rename** in the top bar, or change the name in **Edit** |
+| Export collections and environments | **⋯ More** menu → **Export…**, tick the items (or **Select all**), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |
+| Show the Tests or Pre-request editor full screen | **Full screen** in the **Tests** or **Pre-request** tab; press **Esc** or **Exit full screen** to go back |
 | Delete a collection | ✕ next to the selected collection name in the sidebar |
 | Delete an environment | **Edit** → **Delete environment** in the modal (open while it is selected) |
 | View assertions | **Test results** tab |
+| View test results and the response for each request | In the report, click a request row. The row opens its tests, request, response headers, response body and logs |
 | View console output | **Logs** tab |
-| Export results | **Export JSON** / **Export HTML** in the report |
+| Export results | **Export JSON** / **Export HTML** in the report. The export has the request details, tests, response headers and response body for each request |
 | Manage variables | **Environment** dropdown + **Edit** |
 
 Changes to requests and scripts save automatically (debounced) back to `data/collections.json`; **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.

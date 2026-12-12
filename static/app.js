@@ -208,6 +208,14 @@ function renderCollectionList() {
     `<span class="collection-name">${esc(col.name)}</span>` +
     `<span class="count">${countRequests(col.raw?.item || [])}</span>`;
 
+  const rename = document.createElement("button");
+  rename.type = "button";
+  rename.className = "collection-edit";
+  rename.title = `Rename collection "${col.name}"`;
+  rename.setAttribute("aria-label", `Rename collection ${col.name}`);
+  rename.innerHTML = "&#9998;";
+  rename.addEventListener("click", renameCollection);
+
   const del = document.createElement("button");
   del.type = "button";
   del.className = "collection-delete";
@@ -216,8 +224,36 @@ function renderCollectionList() {
   del.innerHTML = "&#10005;";
   del.addEventListener("click", () => deleteCollection(col.id, col.name));
 
-  row.append(label, del);
+  row.append(label, rename, del);
   list.appendChild(row);
+}
+
+async function renameCollection() {
+  const col = state.activeCollection;
+  if (!col) return;
+  const name = window.prompt("Rename collection", col.name);
+  if (name === null) return;
+  const next = name.trim();
+  if (!next || next === col.name) return;
+  const raw = col.raw || {};
+  raw.info = raw.info || {};
+  raw.info.name = next;
+  try {
+    await api(`/api/collections/${col.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ collection: raw }),
+    });
+    col.name = next;
+    state.tabs.forEach((tab) => {
+      if (tab.collectionId === col.id) tab.collectionName = next;
+    });
+    await loadCollections();
+    renderTabs();
+    renderCollectionList();
+    toast(`Renamed collection to "${next}"`);
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 async function deleteCollection(id, name) {
@@ -1533,6 +1569,12 @@ async function executeNode(node) {
     path: node.path,
     method: request.method,
     url: request.url,
+    request: {
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body: request.body,
+    },
     status: response ? response.status : null,
     statusText: response ? response.statusText : "",
     timeMs: response ? response.timeMs : 0,
@@ -1674,6 +1716,59 @@ function summarize(results) {
   return { total: results.length, passed, failed, errors, duration };
 }
 
+function resultStatus(result) {
+  return result.error ? "ERROR" : (result.status ?? "-");
+}
+
+function renderRequestDetail(result) {
+  const headRows = Object.entries(result.request?.headers || {})
+    .map(([key, value]) => `<tr><td>${esc(key)}</td><td class="hv">${esc(value)}</td></tr>`)
+    .join("");
+  const body = result.request?.body;
+  return `
+    <div class="detail-meta"><span>${esc(result.method || "GET")}</span><span class="detail-url">${esc(result.url || "")}</span></div>
+    ${headRows ? `<table class="header-table">${headRows}</table>` : '<p class="empty">No request headers</p>'}
+    ${body ? `<pre class="detail-body">${esc(body)}</pre>` : ""}`;
+}
+
+function renderResultDetail(result) {
+  const body = result.error
+    ? `<pre class="detail-body detail-error">${esc(result.error)}</pre>`
+    : `<pre class="detail-body">${esc(prettyBody(result.body))}</pre>`;
+  const logs = result.logs?.length ? result.logs.join("\n") : "(no logs)";
+  return `
+    <div class="result-detail">
+      <div class="detail-meta">
+        <span class="badge ${result.error || result.status >= 400 ? "fail" : "pass"}">${esc(resultStatus(result))}</span>
+        <span>${result.status != null ? esc(`${result.status} ${result.statusText || ""}`.trim()) : "No response"}</span>
+        <span>${result.timeMs} ms</span>
+        <span>${formatBytes(result.size)}</span>
+      </div>
+      <div class="detail-grid">
+        <section class="detail-block">
+          <h4>Test results</h4>
+          ${renderTestList(result.tests)}
+        </section>
+        <section class="detail-block">
+          <h4>Request</h4>
+          ${renderRequestDetail(result)}
+        </section>
+      </div>
+      <section class="detail-block">
+        <h4>Response headers</h4>
+        ${renderHeaderTable(result.headers)}
+      </section>
+      <section class="detail-block">
+        <h4>Response body</h4>
+        ${body}
+      </section>
+      <section class="detail-block">
+        <h4>Logs</h4>
+        <pre class="detail-body">${esc(logs)}</pre>
+      </section>
+    </div>`;
+}
+
 function renderReport(results) {
   const summary = summarize(results);
   $("#reportSummary").innerHTML = `
@@ -1683,25 +1778,42 @@ function renderReport(results) {
     <div class="summary-card"><div class="num">${summary.errors}</div><div class="lbl">Request errors</div></div>
     <div class="summary-card"><div class="num">${summary.duration} ms</div><div class="lbl">Total time</div></div>`;
 
-  const rows = results.map((result) => {
+  const rows = results.map((result, index) => {
     const total = result.tests.length;
     const passCount = result.tests.filter((test) => test.passed).length;
-    const status = result.error ? "ERROR" : result.status;
-    return `<tr>
+    const status = resultStatus(result);
+    return `<tr class="report-row" data-index="${index}" tabindex="0" title="Click to see test results and response">
+      <td class="expand"><span class="row-caret">&#9656;</span></td>
       <td>${esc(result.path?.join(" / ") || result.name)}</td>
       <td class="num ${"m-" + result.method}">${esc(result.method)}</td>
-      <td class="num">${esc(status ?? "-")}</td>
+      <td class="num">${esc(status)}</td>
       <td class="num">${result.timeMs} ms</td>
       <td class="num">${total ? `${passCount}/${total}` : "-"}</td>
-      <td>${result.error ? `<span class="badge fail">failed</span>` : (passCount === total ? '<span class="badge pass">passed</span>' : '<span class="badge fail">failed</span>')}</td>
-    </tr>`;
+      <td>${result.error || passCount !== total ? '<span class="badge fail">failed</span>' : '<span class="badge pass">passed</span>'}</td>
+    </tr>
+    <tr class="report-detail" hidden><td colspan="7">${renderResultDetail(result)}</td></tr>`;
   }).join("");
 
   $("#reportTable").innerHTML = `
     <table class="report-table">
-      <thead><tr><th>Request</th><th>Method</th><th>Status</th><th>Time</th><th>Tests</th><th>Result</th></tr></thead>
+      <thead><tr><th class="expand"></th><th>Request</th><th>Method</th><th>Status</th><th>Time</th><th>Tests</th><th>Result</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
+
+  $$("#reportTable .report-row").forEach((row) => {
+    const toggle = () => {
+      const detail = row.nextElementSibling;
+      if (!detail) return;
+      const open = detail.hidden;
+      detail.hidden = !open;
+      row.classList.toggle("open", open);
+      row.querySelector(".row-caret").innerHTML = open ? "&#9662;" : "&#9656;";
+    };
+    row.addEventListener("click", toggle);
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); }
+    });
+  });
 }
 
 function currentReportSource() {
@@ -1723,6 +1835,32 @@ function exportJson() {
   download("postman-report.json", JSON.stringify({ summary: summarize(results), results }, null, 2), "application/json");
 }
 
+function exportResultDetail(result) {
+  const tests = result.tests.map((test) =>
+    `<li class="${test.passed ? "pass" : "fail"}">${test.passed ? "PASS" : "FAIL"} — ${esc(test.name)}${test.error ? `<div class="err">${esc(test.error)}</div>` : ""}</li>`
+  ).join("");
+  const resHeaders = (result.headers || [])
+    .map(([key, value]) => `<tr><td>${esc(key)}</td><td>${esc(value)}</td></tr>`)
+    .join("");
+  const reqHeaders = Object.entries(result.request?.headers || {})
+    .map(([key, value]) => `<tr><td>${esc(key)}</td><td>${esc(value)}</td></tr>`)
+    .join("");
+  const logs = result.logs?.length ? result.logs.join("\n") : "";
+  return `
+    ${result.error ? `<pre class="err">${esc(result.error)}</pre>` : ""}
+    <h4>Test results</h4>
+    ${tests ? `<ul>${tests}</ul>` : "<p>No tests.</p>"}
+    <h4>Request</h4>
+    <p class="path">${esc(result.method)} ${esc(result.url)}</p>
+    ${reqHeaders ? `<table>${reqHeaders}</table>` : "<p>No request headers.</p>"}
+    ${result.request?.body ? `<pre>${esc(result.request.body)}</pre>` : ""}
+    <h4>Response headers</h4>
+    ${resHeaders ? `<table>${resHeaders}</table>` : "<p>No response headers.</p>"}
+    <h4>Response body</h4>
+    <pre>${esc(prettyBody(result.body))}</pre>
+    ${logs ? `<h4>Logs</h4><pre>${esc(logs)}</pre>` : ""}`;
+}
+
 function exportHtml() {
   const results = currentReportSource();
   if (!results.length) return;
@@ -1731,14 +1869,10 @@ function exportHtml() {
     const total = result.tests.length;
     const passCount = result.tests.filter((test) => test.passed).length;
     const status = result.error ? "ERROR" : result.status;
-    const testList = result.tests.map((test) =>
-      `<li class="${test.passed ? "pass" : "fail"}">${test.passed ? "PASS" : "FAIL"} — ${esc(test.name)}${test.error ? `<div class="err">${esc(test.error)}</div>` : ""}</li>`
-    ).join("");
     return `<section class="req">
-      <h3>${esc(result.method)} ${esc(result.url)} <span class="${result.error || passCount !== total ? "fail" : "pass"}">${esc(status ?? "-")} · ${result.timeMs} ms</span></h3>
+      <h3>${esc(result.method)} ${esc(result.url)} <span class="${result.error || passCount !== total ? "fail" : "pass"}">${esc(status ?? "-")} · ${result.timeMs} ms · ${formatBytes(result.size)}</span></h3>
       <p class="path">${esc(result.path?.join(" / ") || result.name)}</p>
-      ${testList ? `<ul>${testList}</ul>` : "<p>No tests.</p>"}
-      ${result.error ? `<pre class="err">${esc(result.error)}</pre>` : ""}
+      ${exportResultDetail(result)}
     </section>`;
   }).join("");
 
@@ -1753,7 +1887,11 @@ function exportHtml() {
     .req{border-top:1px solid #2a2f3a;padding:14px 0}.req h3{margin:0;font-size:14px;display:flex;gap:10px;flex-wrap:wrap}
     .req h3 span{font-weight:400;font-size:12px}.path{color:#8b93a7;font-size:12px;margin:4px 0}
     ul{padding-left:18px;font-size:13px}.err{color:#f85149;font-size:12px;white-space:pre-wrap}
-    pre{background:#0e1016;padding:10px;border-radius:6px;overflow:auto;font-size:12px}
+    pre{background:#0e1016;padding:10px;border-radius:6px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-word}
+    h4{margin:14px 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8b93a7}
+    table{width:100%;border-collapse:collapse;font-family:ui-monospace,SFMono-Regular,monospace;font-size:11px}
+    td{padding:3px 6px;border-bottom:1px solid #2a2f3a;vertical-align:top;word-break:break-word}
+    td:first-child{color:#79c0ff;width:32%}
   </style></head><body>
   <h1>API test report</h1>
   <div class="meta">${new Date().toLocaleString()}</div>
@@ -1818,6 +1956,27 @@ async function deleteEnvironment() {
   }
 }
 
+async function renameEnvironment() {
+  const env = activeEnvironment();
+  if (!env) { toast("Select an environment first", true); return; }
+  const name = window.prompt("Rename environment", env.name);
+  if (name === null) return;
+  const next = name.trim();
+  if (!next || next === env.name) return;
+  try {
+    const saved = await api("/api/environments", {
+      method: "POST",
+      body: JSON.stringify({ id: env.id, name: next, values: env.values || [] }),
+    });
+    state.activeEnvId = saved.id;
+    await loadEnvironments();
+    renderEnvSelect();
+    toast(`Renamed environment to "${next}"`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 async function saveEnvironment() {
   const name = $("#envName").value.trim();
   if (!name) { toast("Environment name is required", true); return; }
@@ -1848,6 +2007,146 @@ async function loadEnvironments() {
     state.activeEnvId = null;
   }
   renderEnvSelect();
+}
+
+function safeFileName(name, fallback) {
+  const clean = String(name || "").trim().replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "");
+  return clean || fallback;
+}
+
+function collectionExportPayload(name, raw) {
+  const data = JSON.parse(JSON.stringify(raw || {}));
+  data.info = data.info || {};
+  data.info.name = name;
+  data.info.schema = data.info.schema || "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+  return data;
+}
+
+function environmentExportPayload(env) {
+  return {
+    name: env.name,
+    values: (env.values || []).map((entry) => ({
+      key: entry.key,
+      value: entry.value,
+      enabled: entry.enabled !== false,
+      type: "default",
+    })),
+    _postman_variable_scope: "environment",
+    _postman_exported_at: new Date().toISOString(),
+    _postman_exported_using: "Mini Postman",
+  };
+}
+
+function exportItemHtml(kind, id, name) {
+  return `<label class="export-item"><input type="checkbox" data-kind="${kind}" value="${esc(id)}" /><span>${esc(name)}</span></label>`;
+}
+
+function openExportModal() {
+  const colList = $("#exportCollectionList");
+  const envList = $("#exportEnvironmentList");
+
+  colList.innerHTML = state.collections.length
+    ? state.collections.map((col) => exportItemHtml("collection", col.id, col.name)).join("")
+    : '<p class="empty">No collections</p>';
+  envList.innerHTML = state.environments.length
+    ? state.environments.map((env) => exportItemHtml("environment", env.id, env.name)).join("")
+    : '<p class="empty">No environments</p>';
+
+  const check = (list, id) => {
+    if (!id) return;
+    const box = $$("input[type=checkbox]", list).find((input) => input.value === id);
+    if (box) box.checked = true;
+  };
+  check(colList, state.activeCollection?.id);
+  check(envList, state.activeEnvId);
+  syncExportButtons();
+  showModal("exportModal");
+}
+
+function exportBoxes(kind) {
+  return $$(`#export${kind}List input[type=checkbox]`);
+}
+
+function syncExportButtons() {
+  ["Collection", "Environment"].forEach((kind) => {
+    const btn = $(`#exportAll${kind}sBtn`);
+    const boxes = exportBoxes(kind);
+    if (!btn) return;
+    const allOn = boxes.length > 0 && boxes.every((box) => box.checked);
+    btn.textContent = allOn ? "Clear" : "Select all";
+    btn.disabled = boxes.length === 0;
+  });
+}
+
+function toggleExportAll(kind) {
+  const boxes = exportBoxes(kind);
+  const allOn = boxes.length > 0 && boxes.every((box) => box.checked);
+  boxes.forEach((box) => { box.checked = !allOn; });
+  syncExportButtons();
+}
+
+async function exportSelected() {
+  const colIds = exportBoxes("Collection").filter((box) => box.checked).map((box) => box.value);
+  const envIds = exportBoxes("Environment").filter((box) => box.checked).map((box) => box.value);
+  if (!colIds.length && !envIds.length) {
+    toast("Select at least one collection or environment", true);
+    return;
+  }
+
+  const files = [];
+  try {
+    for (const id of colIds) {
+      const summary = state.collections.find((col) => col.id === id);
+      const name = summary?.name || "Collection";
+      const raw = await collectionRaw(id);
+      files.push({
+        name: `${safeFileName(name, "collection")}.postman_collection.json`,
+        data: collectionExportPayload(name, raw),
+      });
+    }
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  for (const id of envIds) {
+    const env = state.environments.find((entry) => entry.id === id);
+    if (!env) continue;
+    files.push({
+      name: `${safeFileName(env.name, "environment")}.postman_environment.json`,
+      data: environmentExportPayload(env),
+    });
+  }
+
+  hideModal("exportModal");
+  files.forEach((file, index) => {
+    setTimeout(() => download(file.name, JSON.stringify(file.data, null, 2), "application/json"), index * 400);
+  });
+  toast(`Exported ${files.length} file${files.length === 1 ? "" : "s"}`);
+}
+
+/* Full screen for the Tests and Pre-request editors ---------------- */
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") exitEditorFullscreen();
+});
+
+function exitEditorFullscreen() {
+  $$(".tab-panel.fullscreen").forEach((panel) => panel.classList.remove("fullscreen"));
+  ["#fullscreenTestsBtn", "#fullscreenPreBtn"].forEach((selector) => {
+    const btn = $(selector);
+    if (btn) btn.textContent = "Full screen";
+  });
+}
+
+function toggleEditorFullscreen(panelName, btn) {
+  const panel = $(`.tab-panel[data-panel="${panelName}"]`);
+  if (!panel) return;
+  const open = !panel.classList.contains("fullscreen");
+  exitEditorFullscreen();
+  if (!open) return;
+  panel.classList.add("fullscreen");
+  btn.textContent = "Exit full screen";
+  const area = $("textarea", panel);
+  if (area) area.focus();
 }
 
 function renderEnvSelect() {
@@ -2534,6 +2833,7 @@ async function deleteMatrix() {
 function wireTabs() {
   $$("#requestTabs .tab").forEach((tab) => {
     tab.addEventListener("click", () => {
+      exitEditorFullscreen();
       $$("#requestTabs .tab").forEach((other) => other.classList.toggle("active", other === tab));
       $$(".tab-panel").forEach((panel) => panel.classList.toggle("active", panel.dataset.panel === tab.dataset.tab));
     });
@@ -2727,6 +3027,15 @@ function init() {
   wireMoreMenu();
   $("#testDataBtn").addEventListener("click", openTestData);
   $("#testMatrixBtn").addEventListener("click", openTestMatrix);
+  $("#exportBtn").addEventListener("click", openExportModal);
+  $("#exportAllCollectionsBtn").addEventListener("click", () => toggleExportAll("Collection"));
+  $("#exportAllEnvironmentsBtn").addEventListener("click", () => toggleExportAll("Environment"));
+  $("#exportCollectionList").addEventListener("change", syncExportButtons);
+  $("#exportEnvironmentList").addEventListener("change", syncExportButtons);
+  $("#exportSelectedBtn").addEventListener("click", exportSelected);
+
+  $("#fullscreenTestsBtn").addEventListener("click", () => toggleEditorFullscreen("tests", $("#fullscreenTestsBtn")));
+  $("#fullscreenPreBtn").addEventListener("click", () => toggleEditorFullscreen("prerequest", $("#fullscreenPreBtn")));
   $("#newDatasetBtn").addEventListener("click", newDataset);
   $("#datasetMode").addEventListener("change", () => {
     if (!state.datasetDraft) return;
@@ -2760,6 +3069,7 @@ function init() {
   $("#deleteMatrixBtn").addEventListener("click", deleteMatrix);
 
   $("#editEnvBtn").addEventListener("click", openEnvEditor);
+  $("#renameEnvBtn").addEventListener("click", renameEnvironment);
   $("#addEnvVarBtn").addEventListener("click", () => addEnvRow());
   $("#saveEnvBtn").addEventListener("click", saveEnvironment);
   $("#deleteEnvBtn").addEventListener("click", deleteEnvironment);
