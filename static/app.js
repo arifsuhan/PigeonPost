@@ -2227,27 +2227,6 @@ async function deleteEnvironment() {
   }
 }
 
-async function renameEnvironment() {
-  const env = activeEnvironment();
-  if (!env) { toast("Select an environment first", true); return; }
-  const name = window.prompt("Rename environment", env.name);
-  if (name === null) return;
-  const next = name.trim();
-  if (!next || next === env.name) return;
-  try {
-    const saved = await api("/api/environments", {
-      method: "POST",
-      body: JSON.stringify({ id: env.id, name: next, values: env.values || [] }),
-    });
-    state.activeEnvId = saved.id;
-    await loadEnvironments();
-    renderEnvSelect();
-    toast(`Renamed environment to "${next}"`);
-  } catch (err) {
-    toast(err.message, true);
-  }
-}
-
 async function saveEnvironment() {
   const name = $("#envName").value.trim();
   if (!name) { toast("Environment name is required", true); return; }
@@ -3389,7 +3368,6 @@ function init() {
   $("#deleteMatrixBtn").addEventListener("click", deleteMatrix);
 
   $("#editEnvBtn").addEventListener("click", openEnvEditor);
-  $("#renameEnvBtn").addEventListener("click", renameEnvironment);
   $("#addEnvVarBtn").addEventListener("click", () => addEnvRow());
   $("#saveEnvBtn").addEventListener("click", saveEnvironment);
   $("#deleteEnvBtn").addEventListener("click", deleteEnvironment);

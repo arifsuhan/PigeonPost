@@ -131,14 +131,14 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Colour-code and beautify a JSON body | **Beautify JSON** in the **Body** tab; the editor is syntax-highlighted as you type. `{{variable}}` placeholders are coloured in the URL and the body |
 | Read a highlighted response | **Body** tab is auto-prettified with JSON colours; **Headers** shows coloured keys/values |
 | Add a starter test script | **Insert starter tests** in the **Tests** tab (new requests get one automatically) |
-| Generate reusable test data | **Test data** in the **⋯ More** menu (beside **Export report**) — Manual grid, Script, Regex or Rule |
-| Build a test matrix | **Test matrix** in the **⋯ More** menu — link a collection's APIs to generated data cases |
+| Generate reusable test data | **Test data** in the **More** menu (beside **Export report**) — Manual grid, Script, Regex or Rule |
+| Build a test matrix | **Test matrix** in the **More** menu (beside **Export report**) — link a collection's APIs to generated data cases |
 | Run every request in order | **Run collection** |
 | Copy a ready-to-run cURL command | **cURL** tab (resolved with the active environment) |
 | See line numbers | **Headers**, **Body**, **Tests**, **Pre-request** and **cURL** each show a line index on the left. Long lines scroll sideways, so the numbers stay in line with the code |
 | Rename a collection | ✎ next to the selected collection name in the sidebar |
-| Rename an environment | **Rename** in the top bar, or change the name in **Edit** |
-| Export collections and environments | **⋯ More** menu → **Export…**, tick the items (or **Select all**), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |
+| Rename an environment | Change the name in **Edit** |
+| Export collections and environments | **More** menu (beside **Export report**) → **Export…**, tick the items (or **Select all**), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |
 | Show the Tests or Pre-request editor full screen | **Full screen** in the **Tests** or **Pre-request** tab; press **Esc** or **Exit full screen** to go back |
 | Delete a collection | ✕ next to the selected collection name in the sidebar |
 | Delete an environment | **Edit** → **Delete environment** in the modal (open while it is selected) |
