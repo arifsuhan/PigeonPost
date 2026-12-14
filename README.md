@@ -120,6 +120,7 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Delete a request or folder | **⋯** beside the request or folder row → **Delete request** / **Delete folder** |
 | Collapse / expand a folder | Click the folder row |
 | Switch dark / light mode | **Light** / **Dark** button in the top bar |
+| Move the response pane | **Right** / **Bottom** button in the response header — puts the response beside the request or below it. The choice is remembered in `localStorage` (`mp-response-side`). Below 860px wide the response always stays below |
 | Change method / URL | Top request bar |
 | Edit headers | **Headers** tab |
 | Edit raw JSON body | **Body** tab |
@@ -134,6 +135,7 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Build a test matrix | **Test matrix** in the **⋯ More** menu — link a collection's APIs to generated data cases |
 | Run every request in order | **Run collection** |
 | Copy a ready-to-run cURL command | **cURL** tab (resolved with the active environment) |
+| See line numbers | **Headers**, **Body**, **Tests**, **Pre-request** and **cURL** each show a line index on the left. Long lines scroll sideways, so the numbers stay in line with the code |
 | Rename a collection | ✎ next to the selected collection name in the sidebar |
 | Rename an environment | **Rename** in the top bar, or change the name in **Edit** |
 | Export collections and environments | **⋯ More** menu → **Export…**, tick the items (or **Select all**), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |

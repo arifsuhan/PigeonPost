@@ -111,6 +111,7 @@
               <span class="meta" id="bodyFormatNote"></span>
             </div>
             <div class="code-wrap">
+              <div id="bodyGutter" class="line-gutter" aria-hidden="true"></div>
               <pre id="bodyHighlight" class="code-highlight" aria-hidden="true"></pre>
               <textarea id="bodyInput" class="code" spellcheck="false" placeholder='{ "name": "Ada" }'></textarea>
             </div>
@@ -123,6 +124,7 @@
               <button id="fullscreenTestsBtn" class="btn small ghost fullscreen-btn" type="button" title="Show the Tests editor full screen">Full screen</button>
             </div>
             <div class="code-wrap">
+              <div id="testsGutter" class="line-gutter" aria-hidden="true"></div>
               <pre id="testsHighlight" class="code-highlight" aria-hidden="true"></pre>
               <textarea id="testsInput" class="code" spellcheck="false" placeholder='pm.test("Status is 2xx", () => { pm.expect(pm.response.code).to.be.within(200, 299); });'></textarea>
             </div>
@@ -134,6 +136,7 @@
               <button id="fullscreenPreBtn" class="btn small ghost fullscreen-btn" type="button" title="Show the Pre-request editor full screen">Full screen</button>
             </div>
             <div class="code-wrap">
+              <div id="preGutter" class="line-gutter" aria-hidden="true"></div>
               <pre id="preHighlight" class="code-highlight" aria-hidden="true"></pre>
               <textarea id="preInput" class="code" spellcheck="false" placeholder="// runs before the request"></textarea>
             </div>
@@ -144,7 +147,10 @@
               <span id="curlEnvLabel" class="meta">No environment</span>
               <button id="copyCurlBtn" class="btn small ghost">Copy</button>
             </div>
-            <pre id="curlOutput" class="curl-output">Select a request to see its cURL command.</pre>
+            <div class="curl-wrap">
+              <div id="curlGutter" class="line-gutter" aria-hidden="true"></div>
+              <pre id="curlOutput" class="curl-output">Select a request to see its cURL command.</pre>
+            </div>
           </div>
         </div>
       </div>
@@ -155,6 +161,7 @@
             <span id="statusChip" class="status-chip muted">No response</span>
             <span id="timeLabel" class="meta"></span>
             <span id="sizeLabel" class="meta"></span>
+            <button id="responseLayoutBtn" class="btn small ghost response-layout-btn" type="button" title="Move the response to the right side" aria-label="Move the response to the right side">Right</button>
           </div>
           <div class="tabs" id="responseTabs">
             <button class="tab active" data-rtab="body">Body</button>

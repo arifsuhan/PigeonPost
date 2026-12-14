@@ -1256,6 +1256,25 @@ function clearEditor() {
   renderCurl();
 }
 
+/* One number per line, joined with a newline: "1\n2\n3". */
+function lineNumbers(count) {
+  let text = "";
+  for (let i = 1; i <= count; i += 1) text += (i === 1 ? "" : "\n") + i;
+  return text;
+}
+
+/* Keep the gutter numbers in step with an editor, and scroll them together. */
+function syncGutter(gutterId, value, scrollTop) {
+  const gutter = $(gutterId);
+  if (!gutter) return;
+  const count = String(value ?? "").split("\n").length;
+  if (gutter.dataset.count !== String(count)) {
+    gutter.textContent = lineNumbers(count);
+    gutter.dataset.count = String(count);
+  }
+  gutter.scrollTop = scrollTop;
+}
+
 function syncBodyHighlight() {
   const input = $("#bodyInput");
   const highlight = $("#bodyHighlight");
@@ -1263,6 +1282,7 @@ function syncBodyHighlight() {
   highlight.innerHTML = highlightJson(input.value) || " ";
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
+  syncGutter("#bodyGutter", input.value, input.scrollTop);
 }
 
 function syncUrlHighlight() {
@@ -1273,17 +1293,18 @@ function syncUrlHighlight() {
   highlight.scrollLeft = input.scrollLeft;
 }
 
-function syncScriptHighlight(inputId, highlightId) {
+function syncScriptHighlight(inputId, highlightId, gutterId) {
   const input = $(inputId);
   const highlight = $(highlightId);
   if (!input || !highlight) return;
   highlight.innerHTML = highlightScript(input.value) || " ";
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
+  syncGutter(gutterId, input.value, input.scrollTop);
 }
 
-function syncTestsHighlight() { syncScriptHighlight("#testsInput", "#testsHighlight"); }
-function syncPreHighlight() { syncScriptHighlight("#preInput", "#preHighlight"); }
+function syncTestsHighlight() { syncScriptHighlight("#testsInput", "#testsHighlight", "#testsGutter"); }
+function syncPreHighlight() { syncScriptHighlight("#preInput", "#preHighlight", "#preGutter"); }
 
 function writeBodyValue(value) {
   if (!state.selected) return;
@@ -1325,19 +1346,32 @@ function renderHeaderRows(headers) {
   for (const header of headers) addHeaderRow(header.key || "", header.value || "", header.disabled);
 }
 
+function numberHeaderRows() {
+  $$("#headerRows .header-row").forEach((row, index) => {
+    const badge = row.querySelector(".row-index");
+    if (badge) badge.textContent = String(index + 1);
+  });
+}
+
 function addHeaderRow(key = "", value = "", disabled = false) {
   const row = document.createElement("div");
   row.className = "header-row";
   row.innerHTML =
+    '<span class="row-index" aria-hidden="true"></span>' +
     '<input class="h-key" placeholder="Header" spellcheck="false" />' +
     '<input class="h-value" placeholder="Value" spellcheck="false" />' +
     '<button class="remove" title="Remove header" type="button">&#10005;</button>';
   row.querySelector(".h-key").value = key;
   row.querySelector(".h-value").value = value;
   row.dataset.disabled = disabled ? "1" : "";
-  row.querySelector(".remove").addEventListener("click", () => { row.remove(); syncHeaders(); });
+  row.querySelector(".remove").addEventListener("click", () => {
+    row.remove();
+    numberHeaderRows();
+    syncHeaders();
+  });
   row.querySelectorAll("input").forEach((input) => input.addEventListener("input", syncHeaders));
   $("#headerRows").appendChild(row);
+  numberHeaderRows();
 }
 
 function syncHeaders() {
@@ -1486,12 +1520,17 @@ function renderCurl() {
   const env = activeEnvironment();
   if (label) label.textContent = env ? `Environment: ${env.name}` : "No environment";
 
+  const gutter = $("#curlGutter");
+
   if (!state.selected) {
     output.textContent = "Select a request to see its cURL command.";
+    if (gutter) gutter.textContent = "1";
     if (copy) copy.disabled = true;
     return;
   }
-  output.innerHTML = highlightCurl(buildCurl(state.selected));
+  const command = buildCurl(state.selected);
+  output.innerHTML = highlightCurl(command);
+  if (gutter) gutter.textContent = lineNumbers(command.split("\n").length);
   if (copy) copy.disabled = false;
 }
 
@@ -3101,10 +3140,13 @@ function wireEditor() {
   });
 
   $("#bodyInput").addEventListener("scroll", () => {
+    const input = $("#bodyInput");
     const highlight = $("#bodyHighlight");
-    if (!highlight) return;
-    highlight.scrollTop = $("#bodyInput").scrollTop;
-    highlight.scrollLeft = $("#bodyInput").scrollLeft;
+    if (highlight) {
+      highlight.scrollTop = input.scrollTop;
+      highlight.scrollLeft = input.scrollLeft;
+    }
+    syncGutter("#bodyGutter", input.value, input.scrollTop);
   });
 
   $("#urlInput").addEventListener("scroll", () => {
@@ -3144,6 +3186,38 @@ function applyTheme(theme) {
     btn.textContent = theme === "light" ? "Dark" : "Light";
     btn.title = theme === "light" ? "Switch to dark mode" : "Switch to light mode";
   }
+}
+
+function currentResponseSide() {
+  return document.body.dataset.responseSide === "right" ? "right" : "bottom";
+}
+
+/* Place the response pane at the bottom (default) or on the right side. */
+function applyResponseSide(side) {
+  const workspace = $(".workspace");
+  if (workspace) workspace.classList.toggle("split-right", side === "right");
+  document.body.dataset.responseSide = side;
+  const btn = $("#responseLayoutBtn");
+  if (btn) {
+    const label = side === "right" ? "Bottom" : "Right";
+    const title = side === "right" ? "Move the response to the bottom" : "Move the response to the right side";
+    btn.textContent = label;
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+  }
+}
+
+function wireResponseSide() {
+  let stored = null;
+  try { stored = localStorage.getItem("mp-response-side"); } catch { /* storage unavailable */ }
+  applyResponseSide(stored === "right" ? "right" : "bottom");
+  const btn = $("#responseLayoutBtn");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const next = currentResponseSide() === "right" ? "bottom" : "right";
+    applyResponseSide(next);
+    try { localStorage.setItem("mp-response-side", next); } catch { /* storage unavailable */ }
+  });
 }
 
 function wireTheme() {
@@ -3214,6 +3288,7 @@ function init() {
   wireTabs();
   wireEditor();
   wireTheme();
+  wireResponseSide();
 
   $("#sendBtn").addEventListener("click", sendCurrent);
   $("#saveBtn").addEventListener("click", saveCurrentRequest);

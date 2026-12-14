@@ -356,11 +356,19 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 .workspace {
   display: grid;
   grid-template-rows: minmax(220px, 45%) 1fr;
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
 }
 
-.request-pane, .response-pane { display: flex; flex-direction: column; min-height: 0; }
+/* Response pane on the right instead of at the bottom. */
+.workspace.split-right {
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(340px, 1fr) minmax(300px, 45%);
+}
+
+.request-pane, .response-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .request-pane { border-bottom: 1px solid var(--border); }
+.workspace.split-right .request-pane { border-bottom: none; border-right: 1px solid var(--border); }
 
 .request-line { display: flex; gap: 8px; padding: 12px 14px; }
 
@@ -436,9 +444,30 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 .panel-toolbar > .fullscreen-btn { margin-left: auto; }
 
 .code-wrap { position: relative; flex: 1 1 auto; min-height: 110px; }
+
+/* Line numbers beside a code editor or the cURL preview. */
+.line-gutter {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  left: 0;
+  width: 44px;
+  padding: 10px 8px 10px 0;
+  border-right: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: right;
+  white-space: pre;
+  color: var(--muted);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
 .code-highlight {
   position: absolute;
-  inset: 0;
+  inset: 0 0 0 44px;
   margin: 0;
   padding: 10px 12px;
   border: 1px solid transparent;
@@ -447,24 +476,26 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: break-word;
+  white-space: pre;
   pointer-events: none;
   color: var(--text);
   tab-size: 2;
 }
 .code-wrap textarea.code {
   position: absolute;
-  inset: 0;
-  height: 100%;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 44px;
+  width: auto;
+  height: auto;
   min-height: 0;
   background: transparent;
   color: transparent;
   -webkit-text-fill-color: transparent;
   caret-color: var(--text);
-  word-break: break-word;
-  overflow-wrap: break-word;
+  white-space: pre;
+  overflow: auto;
 }
 .code-wrap textarea.code::placeholder { color: var(--muted); -webkit-text-fill-color: var(--muted); }
 .code-wrap textarea.code::selection { background: rgba(88, 166, 255, 0.3); }
@@ -491,7 +522,11 @@ textarea.code {
 }
 
 .curl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.curl-wrap { display: flex; align-items: stretch; }
+.curl-wrap .line-gutter { position: static; flex: 0 0 auto; width: 44px; padding: 11px 8px 0 0; }
 .curl-output {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
   background: var(--code-bg);
   border: 1px solid var(--border);
@@ -500,13 +535,21 @@ textarea.code {
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
+  white-space: pre;
   overflow: auto;
 }
 
 .header-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .header-row { display: flex; gap: 6px; align-items: center; }
+.header-row .row-index {
+  flex: 0 0 auto;
+  width: 18px;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  user-select: none;
+}
 .header-row input { flex: 1; font-family: var(--mono); font-size: 12px; }
 .header-row .remove { color: var(--muted); background: transparent; border: none; cursor: pointer; padding: 2px 6px; }
 .header-row .remove:hover { color: var(--red); }
@@ -514,6 +557,7 @@ textarea.code {
 /* ---------------- Response ---------------- */
 .response-head { border-bottom: 1px solid var(--border); }
 .status-line { display: flex; align-items: center; gap: 12px; padding: 10px 14px 6px; }
+.response-layout-btn { margin-left: auto; flex: 0 0 auto; }
 
 .status-chip {
   font-weight: 700;
@@ -864,6 +908,8 @@ textarea.code {
 
 @media (max-width: 860px) {
   .layout { grid-template-columns: 220px 1fr; }
+  .workspace.split-right { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(180px, 45%) 1fr; }
+  .workspace.split-right .request-pane { border-right: none; border-bottom: 1px solid var(--border); }
   .modal-row, .modal-row.three { grid-template-columns: 1fr; }
   .dataset-layout { grid-template-columns: 1fr; }
   .dataset-side { padding-right: 0; padding-bottom: 8px; border-right: none; border-bottom: 1px solid var(--border); }
