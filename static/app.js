@@ -27,6 +27,9 @@ const state = {
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
   collectionCache: {},        // id -> raw collection (shared by tabs)
+  runnerNodes: [],            // requests listed in the run window
+  runnerSelected: new Set(),  // indexes of the ticked requests
+  runnerRunning: false,
   tabs: [],                   // open requests: { id, collectionId, collectionName, item }
   activeTabId: null,
   tabSeq: 0,
@@ -1879,7 +1882,60 @@ async function sendCurrent() {
   }
 }
 
-async function runCollection() {
+/* ------------------------------------------------------------------ */
+/* Run collection window: pick requests, then run with live progress   */
+/* ------------------------------------------------------------------ */
+function runnerSelection() {
+  return (state.runnerNodes || []).filter((_, index) => state.runnerSelected.has(index));
+}
+
+function runnerClock(date) {
+  return `${date.toLocaleTimeString([], { hour12: false })}.${String(date.getMilliseconds()).padStart(3, "0")}`;
+}
+
+function updateRunnerFooter() {
+  const total = state.runnerNodes.length;
+  const picked = state.runnerSelected.size;
+  const countLabel = $("#runnerCount");
+  if (countLabel) countLabel.textContent = `${picked} of ${total} selected`;
+  const allBtn = $("#runnerSelectAllBtn");
+  if (allBtn) allBtn.textContent = total > 0 && picked === total ? "Clear all" : "Select all";
+  const runBtn = $("#runnerRunBtn");
+  if (runBtn && !state.runnerRunning && !state.runnerDone) {
+    runBtn.disabled = picked === 0;
+    runBtn.textContent = picked ? `Run ${picked} request${picked === 1 ? "" : "s"}` : "Run";
+  }
+}
+
+function renderRunnerList() {
+  const list = $("#runnerList");
+  if (!list) return;
+  list.innerHTML = state.runnerNodes.map((node, index) => {
+    const method = String(node.item.request?.method || "GET").toUpperCase();
+    const folder = node.path.slice(0, -1).join(" / ");
+    return `<label class="runner-item">
+      <input type="checkbox" class="runner-check" data-index="${index}" ${state.runnerSelected.has(index) ? "checked" : ""} />
+      <span class="m m-${esc(method)}">${esc(method)}</span>
+      <span>${esc(node.name)}</span>
+      <span class="path">${esc(folder)}</span>
+    </label>`;
+  }).join("");
+  list.querySelectorAll(".runner-check").forEach((input) => {
+    input.addEventListener("change", () => {
+      const index = Number(input.dataset.index);
+      if (input.checked) state.runnerSelected.add(index);
+      else state.runnerSelected.delete(index);
+      updateRunnerFooter();
+    });
+  });
+  updateRunnerFooter();
+}
+
+function openRunner() {
+  if (state.runnerRunning) {
+    toast("A run is already in progress", true);
+    return;
+  }
   if (!state.activeCollection) {
     toast("Import and select a collection first", true);
     return;
@@ -1890,25 +1946,179 @@ async function runCollection() {
     return;
   }
 
-  const button = $("#runCollectionBtn");
-  button.disabled = true;
+  state.runnerNodes = nodes;
+  state.runnerSelected = new Set(nodes.map((_, index) => index));
+  state.runnerDone = false;
+  $("#runnerSelect").hidden = false;
+  $("#runnerProgress").hidden = true;
+  $("#runnerLiveReport").innerHTML = "";
+  $("#runnerCurrent").innerHTML = '<p class="hint">Waiting to start…</p>';
+  $("#runnerBar").style.width = "0%";
+  $("#runnerProgressLabel").textContent = `0 / ${nodes.length}`;
+  $("#runnerExportBtn").disabled = true;
+  $("#runnerSub").textContent = "Current request";
+  const runBtn = $("#runnerRunBtn");
+  runBtn.disabled = false;
+  runBtn.textContent = "Run";
+  renderRunnerList();
+  showModal("runnerModal");
+}
+
+function setRunnerProgress(done, total) {
+  $("#runnerBar").style.width = `${total ? Math.round((done / total) * 100) : 0}%`;
+  $("#runnerProgressLabel").textContent = `${done} / ${total}`;
+}
+
+function showRunnerStart(node, startedAt, index, total) {
+  const request = node.item.request || {};
+  const method = String(request.method || "GET").toUpperCase();
+  let url = request.url?.raw || "";
+  try { url = buildRequest(node.item, collectVars()).url; } catch { /* show the raw URL */ }
+  $("#runnerCurrent").innerHTML = `
+    <div class="runner-line">
+      <span class="status-chip muted">Running ${index} of ${total}</span>
+      <span class="m m-${esc(method)}">${esc(method)}</span>
+      <span class="runner-url">${esc(url)}</span>
+    </div>
+    <div class="runner-line meta">Start ${esc(runnerClock(startedAt))} · waiting for the response…</div>`;
+}
+
+/* Status line, start / finish times and the response body of one request. */
+function runnerHeadHtml(result) {
+  const ok = !result.error && result.status !== null;
+  const status = ok ? `${result.status} ${result.statusText || ""}`.trim() : "Error";
+  const startedAt = result.startedAt ? new Date(result.startedAt) : null;
+  const finishedAt = result.finishedAt ? new Date(result.finishedAt) : null;
+  const times = startedAt && finishedAt
+    ? `Start ${esc(runnerClock(startedAt))} · Finish ${esc(runnerClock(finishedAt))} · ${finishedAt - startedAt} ms`
+    : "";
+  return `
+    <div class="runner-line">
+      <span class="status-chip ${ok ? "ok" : "bad"}">${esc(status)}</span>
+      <span class="m m-${esc(result.method)}">${esc(result.method)}</span>
+      <span class="runner-url">${esc(result.url)}</span>
+    </div>
+    ${times ? `<div class="runner-line meta">${times}${result.error ? ` · ${esc(result.error)}` : ""}</div>` : ""}`;
+}
+
+function showRunnerResult(result) {
+  $("#runnerSub").textContent = "Current request";
+  $("#runnerCurrent").innerHTML = `${runnerHeadHtml(result)}
+    ${result.body ? `<pre>${esc(prettyBody(result.body))}</pre>` : '<p class="hint">No response body.</p>'}`;
+}
+
+/* Full details of a finished request: tests, request, headers, body, logs. */
+function showRunnerDetail(result) {
+  $("#runnerSub").textContent = "Response details";
+  $("#runnerCurrent").innerHTML = `${runnerHeadHtml(result)}${renderResultDetail(result)}`;
+}
+
+function appendRunnerRow(result, index) {
+  const wrap = $("#runnerLiveReport");
+  if (!wrap.querySelector("table")) {
+    wrap.innerHTML = `<table class="report-table">
+      <thead><tr><th>#</th><th>Request</th><th>Status</th><th>Time</th><th>Tests</th><th>Result</th></tr></thead>
+      <tbody></tbody></table>`;
+  }
+  const total = result.tests.length;
+  const passed = result.tests.filter((test) => test.passed).length;
+  const good = !result.error && passed === total;
+  const row = document.createElement("tr");
+  row.className = "runner-row";
+  row.dataset.index = String(state.runResults.length - 1);
+  row.title = "Click to see the response details";
+  row.innerHTML = `
+    <td class="num">${index}</td>
+    <td>${esc(result.path?.join(" / ") || result.name)}</td>
+    <td class="num">${esc(result.error ? "Error" : result.status ?? "-")}</td>
+    <td class="num">${result.timeMs} ms</td>
+    <td class="num">${total ? `${passed}/${total}` : "-"}</td>
+    <td>${good ? '<span class="badge pass">passed</span>' : '<span class="badge fail">failed</span>'}</td>`;
+  row.addEventListener("click", () => {
+    const result = state.runResults[Number(row.dataset.index)];
+    if (!result) return;
+    wrap.querySelectorAll(".runner-row.selected").forEach((other) => other.classList.remove("selected"));
+    row.classList.add("selected");
+    showRunnerDetail(result);
+  });
+  const body = wrap.querySelector("tbody");
+  body.appendChild(row);
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+async function startRun() {
+  const picked = runnerSelection();
+  if (!picked.length) return;
+  const total = picked.length;
+  state.runnerRunning = true;
+  state.runnerDone = false;
   state.runtimeVars = {};
   state.runResults = [];
 
-  try {
-    for (let index = 0; index < nodes.length; index += 1) {
-      button.textContent = `Running ${index + 1}/${nodes.length}`;
-      const result = await executeNode(nodes[index]);
-      state.runResults.push(result);
+  $("#runnerSelect").hidden = true;
+  $("#runnerProgress").hidden = false;
+  $("#runnerLiveReport").innerHTML = "";
+  $("#runnerCurrent").innerHTML = '<p class="hint">Starting…</p>';
+  setRunnerProgress(0, total);
+  const runBtn = $("#runnerRunBtn");
+  runBtn.disabled = true;
+  runBtn.textContent = "Running…";
+  const runStartedAt = Date.now();
+
+  for (let index = 0; index < picked.length; index += 1) {
+    const node = picked[index];
+    const startedAt = new Date();
+    showRunnerStart(node, startedAt, index + 1, total);
+    let result;
+    try {
+      result = await executeNode(node);
+    } catch (err) {
+      result = {
+        name: node.name, path: node.path, method: "GET", url: "", status: null, statusText: "",
+        timeMs: 0, headers: [], body: "", tests: [], logs: [], error: err.message || String(err),
+      };
     }
-  } finally {
-    button.disabled = false;
-    button.textContent = "Run collection";
+    const finishedAt = new Date();
+    result.startedAt = startedAt.toISOString();
+    result.finishedAt = finishedAt.toISOString();
+    state.runResults.push(result);
+    appendRunnerRow(result, index + 1);
+    showRunnerResult(result);
+    setRunnerProgress(index + 1, total);
   }
 
-  renderReport(state.runResults);
+  state.runnerRunning = false;
+  state.runnerDone = true;
+  const summary = summarize(state.runResults);
+  const seconds = ((Date.now() - runStartedAt) / 1000).toFixed(1);
+  $("#runnerProgressLabel").textContent =
+    `${total} / ${total} · ${seconds}s · ${summary.passed} passed, ${summary.failed} failed`;
   if (state.runResults.length) renderResult(state.runResults[state.runResults.length - 1]);
-  showModal("reportModal");
+  $("#runnerExportBtn").disabled = state.runResults.length === 0;
+  runBtn.disabled = false;
+  runBtn.textContent = "Close";
+}
+
+function wireRunner() {
+  $("#runCollectionBtn").addEventListener("click", openRunner);
+  $("#runnerCloseBtn").addEventListener("click", () => hideModal("runnerModal"));
+  $("#runnerExportBtn").addEventListener("click", () => {
+    hideModal("runnerModal");
+    openReport();
+  });
+  $("#runnerSelectAllBtn").addEventListener("click", () => {
+    if (state.runnerRunning) return;
+    const total = state.runnerNodes.length;
+    state.runnerSelected = state.runnerSelected.size === total
+      ? new Set()
+      : new Set(state.runnerNodes.map((_, index) => index));
+    renderRunnerList();
+  });
+  $("#runnerRunBtn").addEventListener("click", () => {
+    if (state.runnerRunning) return;
+    if (state.runnerDone) { hideModal("runnerModal"); return; }
+    startRun();
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -2089,6 +2299,17 @@ function renderReport(results) {
 
 function currentReportSource() {
   return state.runResults.length ? state.runResults : (state.lastResult ? [state.lastResult] : []);
+}
+
+/* Open the report window for the last run, or for the last sent request. */
+function openReport() {
+  const results = currentReportSource();
+  if (!results.length) {
+    toast("Run a request or a collection first", true);
+    return;
+  }
+  renderReport(results);
+  showModal("reportModal");
 }
 
 function download(filename, content, type) {
@@ -3289,8 +3510,8 @@ function init() {
     if (event.key === "Escape") closeRowMenus();
   });
   document.addEventListener("scroll", closeRowMenus, true);
-  $("#runCollectionBtn").addEventListener("click", runCollection);
-  $("#exportReportBtn").addEventListener("click", () => showModal("reportModal"));
+  wireRunner();
+  $("#exportReportBtn").addEventListener("click", openReport);
   $("#exportJsonBtn").addEventListener("click", exportJson);
   $("#exportHtmlBtn").addEventListener("click", exportHtml);
 

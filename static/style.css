@@ -658,6 +658,45 @@ textarea.code {
 .summary-card.pass .num { color: var(--green); }
 .summary-card.fail .num { color: var(--red); }
 
+/* ---------------- Run collection window ---------------- */
+#runnerModal .modal-card { min-height: 470px; }
+.runner-select { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.runner-select[hidden], .runner-progress[hidden] { display: none; }
+.runner-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.runner-list {
+  display: flex; flex-direction: column; gap: 1px;
+  max-height: 46vh; overflow-y: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 8px;
+}
+.runner-item { display: flex; align-items: center; gap: 8px; padding: 4px 2px; font-size: 13px; cursor: pointer; }
+.runner-item:hover { color: var(--accent); }
+.runner-item input { margin: 0; }
+.runner-item .m { flex: 0 0 auto; width: 46px; font-family: var(--mono); font-size: 10px; font-weight: 700; }
+.runner-item .path { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.runner-progress { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.runner-bar-row { display: flex; align-items: center; gap: 10px; }
+.progress-track { flex: 1 1 auto; height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
+.progress-fill { width: 0; height: 100%; background: var(--accent); transition: width 0.2s ease; }
+.runner-report { max-height: 28vh; }
+.runner-row { cursor: pointer; }
+.runner-row:hover { background: var(--panel-2); }
+.runner-row.selected { background: var(--accent-soft); }
+.runner-sub { margin: 4px 0 0; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.runner-current {
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 10px 12px; max-height: 340px; overflow: auto;
+  font-size: 12px;
+}
+.runner-current .runner-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.runner-current .runner-url { font-family: var(--mono); font-size: 11px; word-break: break-all; }
+.runner-current pre {
+  margin: 6px 0 0; white-space: pre-wrap; word-break: break-word;
+  font-family: var(--mono); font-size: 11px; line-height: 1.5;
+  max-height: 160px; overflow: auto;
+}
+
 .report-table-wrap { overflow: auto; max-height: 45vh; }
 .report-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .report-table th, .report-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); }

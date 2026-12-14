@@ -133,7 +133,7 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Add a starter test script | **Insert starter tests** in the **Tests** tab (new requests get one automatically) |
 | Generate reusable test data | **Test data** in the **More** menu (beside **Export report**) — Manual grid, Script, Regex or Rule |
 | Build a test matrix | **Test matrix** in the **More** menu (beside **Export report**) — link a collection's APIs to generated data cases |
-| Run every request in order | **Run collection** |
+| Run selected requests | **Run collection** opens a window that lists every request in the selected collection, all ticked. Untick the ones you do not want, or press **Select all** / **Clear all**. Then press **Run N requests**. A progress bar, a live report table and the current request's response (with start and finish time) update after each request. Click any row of the live table to see that request's full details (status, tests, request, response headers, body, logs). **Export report** opens the report window with the run results. **Close** ends the window |
 | Copy a ready-to-run cURL command | **cURL** tab (resolved with the active environment) |
 | See line numbers | **Headers**, **Body**, **Tests**, **Pre-request** and **cURL** each show a line index on the left. Long lines scroll sideways, so the numbers stay in line with the code |
 | Rename a collection | ✎ next to the selected collection name in the sidebar |

@@ -454,6 +454,40 @@
     </div>
   </div>
 
+  <!-- Run collection -->
+  <div id="runnerModal" class="modal" hidden>
+    <div class="modal-card wider">
+      <div class="modal-head">
+        <h3>Run collection</h3>
+        <button class="icon-btn" data-close="runnerModal">✕</button>
+      </div>
+
+      <div id="runnerSelect" class="runner-select">
+        <div class="runner-toolbar">
+          <span id="runnerCount" class="meta"></span>
+          <button id="runnerSelectAllBtn" class="btn small ghost" type="button">Select all</button>
+        </div>
+        <div id="runnerList" class="runner-list"></div>
+      </div>
+
+      <div id="runnerProgress" class="runner-progress" hidden>
+        <div class="runner-bar-row">
+          <div class="progress-track"><div id="runnerBar" class="progress-fill"></div></div>
+          <span id="runnerProgressLabel" class="meta">0 / 0</span>
+        </div>
+        <div id="runnerLiveReport" class="report-table-wrap runner-report"></div>
+        <h4 id="runnerSub" class="runner-sub">Current request</h4>
+        <div id="runnerCurrent" class="runner-current"><p class="hint">Waiting to start…</p></div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="runnerExportBtn" class="btn ghost" type="button" disabled>Export report</button>
+        <button id="runnerRunBtn" class="btn primary" type="button">Run</button>
+        <button id="runnerCloseBtn" class="btn ghost" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Report -->
   <div id="reportModal" class="modal" hidden>
     <div class="modal-card wide">
