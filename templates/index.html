@@ -83,7 +83,10 @@
             <option>GET</option><option>POST</option><option>PUT</option>
             <option>PATCH</option><option>DELETE</option><option>HEAD</option><option>OPTIONS</option>
           </select>
-          <input id="urlInput" class="url-input" type="text" placeholder="https://api.example.com/users" spellcheck="false" />
+          <div class="url-wrap">
+            <pre id="urlHighlight" class="url-highlight" aria-hidden="true"></pre>
+            <input id="urlInput" class="url-input" type="text" placeholder="https://api.example.com/users" spellcheck="false" autocomplete="off" />
+          </div>
           <button id="sendBtn" class="btn primary">Send</button>
           <button id="saveBtn" class="btn ghost" title="Save this request to its collection">Save</button>
         </div>
@@ -119,7 +122,10 @@
               <span class="meta">Runs after Send and Run collection</span>
               <button id="fullscreenTestsBtn" class="btn small ghost fullscreen-btn" type="button" title="Show the Tests editor full screen">Full screen</button>
             </div>
-            <textarea id="testsInput" class="code" spellcheck="false" placeholder='pm.test("Status is 2xx", () => { pm.expect(pm.response.code).to.be.within(200, 299); });'></textarea>
+            <div class="code-wrap">
+              <pre id="testsHighlight" class="code-highlight" aria-hidden="true"></pre>
+              <textarea id="testsInput" class="code" spellcheck="false" placeholder='pm.test("Status is 2xx", () => { pm.expect(pm.response.code).to.be.within(200, 299); });'></textarea>
+            </div>
           </div>
 
           <div class="tab-panel panel-stack" data-panel="prerequest">
@@ -127,7 +133,10 @@
               <span class="meta">Runs before Send</span>
               <button id="fullscreenPreBtn" class="btn small ghost fullscreen-btn" type="button" title="Show the Pre-request editor full screen">Full screen</button>
             </div>
-            <textarea id="preInput" class="code" spellcheck="false" placeholder="// runs before the request"></textarea>
+            <div class="code-wrap">
+              <pre id="preHighlight" class="code-highlight" aria-hidden="true"></pre>
+              <textarea id="preInput" class="code" spellcheck="false" placeholder="// runs before the request"></textarea>
+            </div>
           </div>
 
           <div class="tab-panel" data-panel="curl">

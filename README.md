@@ -115,6 +115,7 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Close tabs | ✕ on a tab, or **⋯** at the end of the tab strip → **Close other tabs** / **Close all tabs** |
 | Save a request | **Save** beside **Send** (changes also save automatically) |
 | Move a request to another folder | **⋯** beside the request row → **Move to folder…** → pick a folder (or Root) → **Move** |
+| Rename a request | **⋯** beside the request row → **Rename request** |
 | Duplicate a request | **⋯** beside the request row → **Duplicate request**; the copy goes below the original in the same folder |
 | Delete a request or folder | **⋯** beside the request or folder row → **Delete request** / **Delete folder** |
 | Collapse / expand a folder | Click the folder row |
@@ -122,11 +123,11 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Change method / URL | Top request bar |
 | Edit headers | **Headers** tab |
 | Edit raw JSON body | **Body** tab |
-| Edit test script | **Tests** tab |
-| Edit pre-request script | **Pre-request** tab |
+| Edit test script | **Tests** tab (JavaScript colours, `{{variables}}` in orange) |
+| Edit pre-request script | **Pre-request** tab (JavaScript colours, `{{variables}}` in orange) |
 | Send one request | **Send** |
 | Switch the active collection | **Collection** dropdown in the top bar; the sidebar shows only the selected collection. Open tabs stay, and clicking a tab of another collection switches back to it |
-| Colour-code and beautify a JSON body | **Beautify JSON** in the **Body** tab; the editor is syntax-highlighted as you type |
+| Colour-code and beautify a JSON body | **Beautify JSON** in the **Body** tab; the editor is syntax-highlighted as you type. `{{variable}}` placeholders are coloured in the URL and the body |
 | Read a highlighted response | **Body** tab is auto-prettified with JSON colours; **Headers** shows coloured keys/values |
 | Add a starter test script | **Insert starter tests** in the **Tests** tab (new requests get one automatically) |
 | Generate reusable test data | **Test data** in the **⋯ More** menu (beside **Export report**) — Manual grid, Script, Regex or Rule |

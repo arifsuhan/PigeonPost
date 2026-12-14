@@ -42,27 +42,127 @@ function esc(value) {
 }
 
 /* Syntax highlighting -------------------------------------------------- */
+const VAR_TOKEN = /(\{\{[^{}\n]*\}\})/g;
+
+/* Escape text and colour every {{variable}} inside it. */
+function highlightVars(text) {
+  return String(text ?? "")
+    .split(VAR_TOKEN)
+    .map((part, index) => (index % 2
+      ? `<span class="j-var">${esc(part)}</span>`
+      : esc(part)))
+    .join("");
+}
+
 function highlightJson(text) {
   const source = String(text ?? "");
-  const token = /("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],])/g;
+  const token = /(\{\{[^{}\n]*\}\})|("(?:\\.|[^"\\])*")(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}\[\],])/g;
   let html = "";
   let last = 0;
   let match;
   while ((match = token.exec(source))) {
     html += esc(source.slice(last, match.index));
     if (match[1]) {
-      html += `<span class="${match[2] ? "j-key" : "j-str"}">${esc(match[1])}</span>`;
-      if (match[2]) html += `<span class="j-punc">${esc(match[2])}</span>`;
-    } else if (match[3]) {
-      html += `<span class="j-num">${esc(match[3])}</span>`;
+      html += `<span class="j-var">${esc(match[1])}</span>`;
+    } else if (match[2]) {
+      html += `<span class="${match[3] ? "j-key" : "j-str"}">${highlightVars(match[2])}</span>`;
+      if (match[3]) html += `<span class="j-punc">${esc(match[3])}</span>`;
     } else if (match[4]) {
-      html += `<span class="j-bool">${esc(match[4])}</span>`;
+      html += `<span class="j-num">${esc(match[4])}</span>`;
+    } else if (match[5]) {
+      html += `<span class="j-bool">${esc(match[5])}</span>`;
     } else {
-      html += `<span class="j-punc">${esc(match[5])}</span>`;
+      html += `<span class="j-punc">${esc(match[6])}</span>`;
     }
     last = match.index + match[0].length;
   }
-  return html + esc(source.slice(last));
+  return html + highlightVars(source.slice(last));
+}
+
+const SCRIPT_KEYWORDS = new Set([
+  "const", "let", "var", "function", "return", "if", "else", "for", "while",
+  "do", "switch", "case", "break", "continue", "new", "async", "await", "try",
+  "catch", "finally", "throw", "typeof", "instanceof", "of", "in", "this",
+  "true", "false", "null", "undefined",
+]);
+
+/* Colour a Tests or Pre-request script: comments, strings, keywords and {{variables}}. */
+function highlightScript(text) {
+  const source = String(text ?? "");
+  let html = "";
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i];
+    const pair = source.slice(i, i + 2);
+
+    if (pair === "//") {
+      const end = source.indexOf("\n", i);
+      const stop = end === -1 ? source.length : end;
+      html += `<span class="j-com">${esc(source.slice(i, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+
+    if (pair === "/*") {
+      const end = source.indexOf("*/", i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      html += `<span class="j-com">${esc(source.slice(i, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < source.length && source[j] !== ch) {
+        if (source[j] === "\\") j += 1;
+        j += 1;
+      }
+      const stop = j < source.length ? j + 1 : source.length;
+      html += `<span class="j-str">${highlightVars(source.slice(i, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+
+    if (pair === "{{") {
+      const end = source.indexOf("}}", i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      html += `<span class="j-var">${esc(source.slice(i, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let j = i;
+      while (j < source.length && /[\d.]/.test(source[j])) j += 1;
+      html += `<span class="j-num">${esc(source.slice(i, j))}</span>`;
+      i = j;
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let j = i;
+      while (j < source.length && /[\w$]/.test(source[j])) j += 1;
+      const word = source.slice(i, j);
+      let cls = "";
+      if (SCRIPT_KEYWORDS.has(word)) cls = "j-kw";
+      else if (source[j] === "(") cls = "j-fn";
+      html += cls ? `<span class="${cls}">${esc(word)}</span>` : esc(word);
+      i = j;
+      continue;
+    }
+
+    if ("{}[](),;:.".includes(ch)) {
+      html += `<span class="j-punc">${esc(ch)}</span>`;
+      i += 1;
+      continue;
+    }
+
+    html += esc(ch);
+    i += 1;
+  }
+
+  return html;
 }
 
 function highlightCurl(text) {
@@ -370,6 +470,7 @@ function renderItems(items, depth, container, path) {
       btn.addEventListener("click", () => openTab(item));
       rowWrap.appendChild(btn);
       rowWrap.appendChild(buildItemMenu(`request "${item.name || "Request"}"`, [
+        { label: "Rename request", run: () => renameRequest(item) },
         { label: "Duplicate request", run: () => duplicateRequest(item) },
         { label: "Move to folder\u2026", run: () => openMoveRequest(item) },
         { label: "Delete request", danger: true, run: () => deleteRequest(item) },
@@ -531,6 +632,19 @@ function findIndexPath(items, target, trail = []) {
     }
   }
   return null;
+}
+
+function renameRequest(item) {
+  const current = item.name || "Request";
+  const name = window.prompt("Rename request", current);
+  if (name === null) return;
+  const next = name.trim();
+  if (!next || next === current) return;
+  item.name = next;
+  renderTree();
+  renderTabs();
+  markDirty();
+  toast(`Renamed request to "${next}"`);
 }
 
 function duplicateRequest(item) {
@@ -1114,6 +1228,9 @@ function loadRequestIntoEditor(item) {
   $("#testsInput").value = getScript(item, "test");
   $("#preInput").value = getScript(item, "prerequest");
   syncBodyHighlight();
+  syncUrlHighlight();
+  syncTestsHighlight();
+  syncPreHighlight();
   renderCurl();
 }
 
@@ -1133,6 +1250,9 @@ function clearEditor() {
   $("#timeLabel").textContent = "";
   $("#sizeLabel").textContent = "";
   syncBodyHighlight();
+  syncUrlHighlight();
+  syncTestsHighlight();
+  syncPreHighlight();
   renderCurl();
 }
 
@@ -1144,6 +1264,26 @@ function syncBodyHighlight() {
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
 }
+
+function syncUrlHighlight() {
+  const input = $("#urlInput");
+  const highlight = $("#urlHighlight");
+  if (!input || !highlight) return;
+  highlight.innerHTML = highlightVars(input.value) || " ";
+  highlight.scrollLeft = input.scrollLeft;
+}
+
+function syncScriptHighlight(inputId, highlightId) {
+  const input = $(inputId);
+  const highlight = $(highlightId);
+  if (!input || !highlight) return;
+  highlight.innerHTML = highlightScript(input.value) || " ";
+  highlight.scrollTop = input.scrollTop;
+  highlight.scrollLeft = input.scrollLeft;
+}
+
+function syncTestsHighlight() { syncScriptHighlight("#testsInput", "#testsHighlight"); }
+function syncPreHighlight() { syncScriptHighlight("#preInput", "#preHighlight"); }
 
 function writeBodyValue(value) {
   if (!state.selected) return;
@@ -1173,6 +1313,7 @@ function insertStarterTests() {
   const input = $("#testsInput");
   if (input.value.trim() && !window.confirm("Replace the current test script with the starter tests?")) return;
   input.value = STARTER_TESTS;
+  syncTestsHighlight();
   setScript(state.selected, "test", STARTER_TESTS);
   markDirty();
   toast("Starter tests inserted");
@@ -2943,6 +3084,7 @@ function wireEditor() {
   });
 
   $("#urlInput").addEventListener("input", () => {
+    syncUrlHighlight();
     if (!state.selected) return;
     const value = $("#urlInput").value;
     if (typeof state.selected.request.url === "object" && state.selected.request.url) {
@@ -2965,17 +3107,28 @@ function wireEditor() {
     highlight.scrollLeft = $("#bodyInput").scrollLeft;
   });
 
+  $("#urlInput").addEventListener("scroll", () => {
+    const highlight = $("#urlHighlight");
+    if (highlight) highlight.scrollLeft = $("#urlInput").scrollLeft;
+  });
+
   $("#testsInput").addEventListener("input", () => {
+    syncTestsHighlight();
     if (!state.selected) return;
     setScript(state.selected, "test", $("#testsInput").value);
     markDirty();
   });
 
+  $("#testsInput").addEventListener("scroll", syncTestsHighlight);
+
   $("#preInput").addEventListener("input", () => {
+    syncPreHighlight();
     if (!state.selected) return;
     setScript(state.selected, "prerequest", $("#preInput").value);
     markDirty();
   });
+
+  $("#preInput").addEventListener("scroll", syncPreHighlight);
 
   $("#addHeaderBtn").addEventListener("click", () => addHeaderRow());
 }
