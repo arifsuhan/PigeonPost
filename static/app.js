@@ -20,6 +20,7 @@ const state = {
   saveTimer: null,
   collapsedFolders: new Set(), // "folder/subfolder" keys
   requestMode: "manual",      // new-request modal tab
+  moveRequest: null,          // request being moved to another folder
   datasets: [],               // saved test datasets
   matrices: [],               // saved test matrices
   datasetDraft: null,
@@ -369,6 +370,8 @@ function renderItems(items, depth, container, path) {
       btn.addEventListener("click", () => openTab(item));
       rowWrap.appendChild(btn);
       rowWrap.appendChild(buildItemMenu(`request "${item.name || "Request"}"`, [
+        { label: "Duplicate request", run: () => duplicateRequest(item) },
+        { label: "Move to folder\u2026", run: () => openMoveRequest(item) },
         { label: "Delete request", danger: true, run: () => deleteRequest(item) },
       ]));
       container.appendChild(rowWrap);
@@ -504,6 +507,97 @@ function requestsInNode(node) {
   };
   walk(node.item || []);
   return out;
+}
+
+function findParentArray(items, target) {
+  for (const item of items || []) {
+    if (item === target) return items;
+    if (Array.isArray(item.item)) {
+      const found = findParentArray(item.item, target);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findIndexPath(items, target, trail = []) {
+  const list = items || [];
+  for (let index = 0; index < list.length; index += 1) {
+    const item = list[index];
+    if (item === target) return trail;
+    if (Array.isArray(item.item)) {
+      const found = findIndexPath(item.item, target, [...trail, index]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function duplicateRequest(item) {
+  const parent = findParentArray(state.activeCollection?.raw?.item || [], item);
+  if (!parent) { toast("Request not found", true); return; }
+  const copy = JSON.parse(JSON.stringify(item));
+  const base = (item.name || "Request").replace(/ copy( \d+)?$/, "");
+  const names = new Set(parent.map((node) => node.name));
+  let name = `${base} copy`;
+  let count = 2;
+  while (names.has(name)) { name = `${base} copy ${count}`; count += 1; }
+  copy.name = name;
+  parent.splice(parent.indexOf(item) + 1, 0, copy);
+  renderTree();
+  renderCollectionList();
+  markDirty();
+  toast(`Duplicated request "${name}"`);
+}
+
+function populateMoveFolders(currentPath) {
+  const select = $("#moveFolder");
+  select.innerHTML = '<option value="[]">Root (top level)</option>';
+  const skip = currentPath.join(",");
+  for (const folder of collectFolders(state.activeCollection?.raw?.item || [])) {
+    if (folder.path.join(",") === skip) continue;
+    const option = document.createElement("option");
+    option.value = JSON.stringify(folder.path);
+    option.textContent = `${"\u2014 ".repeat(folder.depth)}${folder.label}`;
+    select.appendChild(option);
+  }
+}
+
+function openMoveRequest(item) {
+  if (!state.activeCollection) return;
+  const root = state.activeCollection.raw.item || [];
+  const currentPath = findIndexPath(root, item) || [];
+  $("#moveRequestHint").textContent = `Request "${item.name || "Request"}". Pick the folder to move it into.`;
+  state.moveRequest = item;
+  populateMoveFolders(currentPath);
+  showModal("moveModal");
+}
+
+function moveRequestToFolder() {
+  const item = state.moveRequest;
+  if (!item) return;
+  const root = state.activeCollection?.raw?.item || [];
+  let destPath = [];
+  try { destPath = JSON.parse($("#moveFolder").value || "[]"); } catch { destPath = []; }
+  const destItems = itemsAtPath(root, destPath);
+  if (!destItems) { toast("That folder no longer exists", true); return; }
+  const parent = findParentArray(root, item);
+  if (!parent) { toast("Request not found", true); return; }
+  const currentPath = findIndexPath(root, item) || [];
+  hideModal("moveModal");
+  if (currentPath.join(",") === destPath.join(",")) {
+    toast("Request is already in this folder");
+    return;
+  }
+  parent.splice(parent.indexOf(item), 1);
+  destItems.push(item);
+  const folder = destPath.length ? itemsAtPath(root, destPath.slice(0, -1))?.[destPath[destPath.length - 1]] : null;
+  const trail = folder ? folderNamePath(root, folder) : null;
+  if (trail) state.collapsedFolders.delete(trail.join("/"));
+  state.moveRequest = null;
+  renderTree();
+  markDirty();
+  toast(`Moved request "${item.name || "Request"}"`);
 }
 
 function deleteRequest(item) {
@@ -1679,14 +1773,11 @@ function renderHeaderTable(headers) {
 
 function renderTestList(tests) {
   if (!tests || !tests.length) return '<p class="empty">No tests for this request.</p>';
-  return tests.map((test) => `
-    <div class="test-row">
-      <div class="test-name">
-        <span class="badge ${test.passed ? "pass" : "fail"}">${test.passed ? "PASS" : "FAIL"}</span>
-        <span>${esc(test.name)}</span>
-      </div>
-      ${test.error ? `<div class="test-error">${esc(test.error)}</div>` : ""}
-    </div>`).join("");
+  return tests.map((test) => `<div class="test-row"><div class="test-name">` +
+    `<span class="badge ${test.passed ? "pass" : "fail"}">${test.passed ? "PASS" : "FAIL"}</span>` +
+    `<span>${esc(test.name)}</span></div>` +
+    (test.error ? `<div class="test-error">${esc(test.error)}</div>` : "") +
+    `</div>`).join("");
 }
 
 function activateResponseTab(name) {
@@ -3033,6 +3124,7 @@ function init() {
   $("#exportCollectionList").addEventListener("change", syncExportButtons);
   $("#exportEnvironmentList").addEventListener("change", syncExportButtons);
   $("#exportSelectedBtn").addEventListener("click", exportSelected);
+  $("#moveRequestBtn").addEventListener("click", moveRequestToFolder);
 
   $("#fullscreenTestsBtn").addEventListener("click", () => toggleEditorFullscreen("tests", $("#fullscreenTestsBtn")));
   $("#fullscreenPreBtn").addEventListener("click", () => toggleEditorFullscreen("prerequest", $("#fullscreenPreBtn")));

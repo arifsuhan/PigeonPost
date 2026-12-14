@@ -114,6 +114,8 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Switch between open requests | Click a tab above the request bar; use ‹ / › to scroll the tab strip when it is full |
 | Close tabs | ✕ on a tab, or **⋯** at the end of the tab strip → **Close other tabs** / **Close all tabs** |
 | Save a request | **Save** beside **Send** (changes also save automatically) |
+| Move a request to another folder | **⋯** beside the request row → **Move to folder…** → pick a folder (or Root) → **Move** |
+| Duplicate a request | **⋯** beside the request row → **Duplicate request**; the copy goes below the original in the same folder |
 | Delete a request or folder | **⋯** beside the request or folder row → **Delete request** / **Delete folder** |
 | Collapse / expand a folder | Click the folder row |
 | Switch dark / light mode | **Light** / **Dark** button in the top bar |

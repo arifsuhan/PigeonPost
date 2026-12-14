@@ -221,6 +221,25 @@
     </div>
   </div>
 
+  <!-- Move request -->
+  <div id="moveModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Move request</h3>
+        <button class="icon-btn" data-close="moveModal">✕</button>
+      </div>
+      <p class="hint" id="moveRequestHint"></p>
+      <label class="field">
+        <span class="field-label">Destination folder</span>
+        <select id="moveFolder"></select>
+      </label>
+      <div class="modal-foot">
+        <button class="btn ghost" type="button" data-close="moveModal">Cancel</button>
+        <button id="moveRequestBtn" class="btn primary" type="button">Move</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Environment editor -->
   <div id="envModal" class="modal" hidden>
     <div class="modal-card">
