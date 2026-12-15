@@ -43,6 +43,7 @@
         <div id="moreMenu" class="more-menu" hidden>
           <button id="testDataBtn" class="menu-item" type="button">Test data</button>
           <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
+          <button id="historyBtn" class="menu-item" type="button">History</button>
           <button id="exportBtn" class="menu-item" type="button">Export…</button>
         </div>
       </div>
@@ -57,6 +58,9 @@
         <button id="newCollectionBtn" class="btn small ghost" title="Create an empty collection">+ Collection</button>
       </div>
       <div id="collectionList" class="collection-list"></div>
+      <div id="treeSearchWrap" class="tree-search" hidden>
+        <input id="treeSearch" type="search" placeholder="Find a request" spellcheck="false" autocomplete="off" title="Filter requests by name" />
+      </div>
       <div id="collectionTree" class="collection-tree">
         <p class="empty">Import a Postman collection to get started.</p>
       </div>
@@ -86,12 +90,14 @@
             <pre id="urlHighlight" class="url-highlight" aria-hidden="true"></pre>
             <input id="urlInput" class="url-input" type="text" placeholder="https://api.example.com/users" spellcheck="false" autocomplete="off" />
           </div>
-          <button id="sendBtn" class="btn primary">Send</button>
-          <button id="saveBtn" class="btn ghost" title="Save this request to its collection">Save</button>
+          <button id="sendBtn" class="btn primary" title="Send this request (Ctrl+Enter)">Send</button>
+          <button id="saveBtn" class="btn ghost" title="Save this request to its collection (Ctrl+S)">Save</button>
         </div>
 
         <div class="tabs" id="requestTabs">
           <button class="tab active" data-tab="headers">Headers</button>
+          <button class="tab" data-tab="params">Params</button>
+          <button class="tab" data-tab="auth">Auth</button>
           <button class="tab" data-tab="body">Body</button>
           <button class="tab" data-tab="tests">Tests</button>
           <button class="tab" data-tab="prerequest">Pre-request</button>
@@ -104,15 +110,81 @@
             <button id="addHeaderBtn" class="btn small ghost">+ Add header</button>
           </div>
 
+          <div class="tab-panel" data-panel="params">
+            <p class="hint params-hint">Query parameters stay in sync with the URL. Unticked rows stay saved but are not sent.</p>
+            <div id="paramsRows" class="header-rows"></div>
+            <button id="addParamBtn" class="btn small ghost">+ Add param</button>
+          </div>
+
+          <div class="tab-panel panel-stack" data-panel="auth">
+            <div class="panel-toolbar">
+              <label class="auth-type">
+                <span class="field-label">Auth type</span>
+                <select id="authType">
+                  <option value="inherit">Inherit from collection/folder</option>
+                  <option value="none">No auth</option>
+                  <option value="bearer">Bearer token</option>
+                  <option value="basic">Basic auth</option>
+                  <option value="apikey">API key</option>
+                  <option value="oauth2">OAuth 2 token</option>
+                </select>
+              </label>
+              <span id="authNote" class="meta"></span>
+            </div>
+            <div id="authFields" class="auth-fields"></div>
+          </div>
+
           <div class="tab-panel panel-stack" data-panel="body">
             <div class="panel-toolbar">
+              <label class="body-type-field">
+                <span class="field-label">Body type</span>
+                <select id="bodyType">
+                  <option value="none">None</option>
+                  <option value="raw">Raw</option>
+                  <option value="urlencoded">x-www-form-urlencoded</option>
+                  <option value="formdata">form-data</option>
+                  <option value="file">Binary file</option>
+                </select>
+              </label>
+              <label class="body-type-field" id="bodyRawLangWrap">
+                <span class="field-label">Format</span>
+                <select id="bodyRawLang">
+                  <option value="json">JSON</option>
+                  <option value="text">Text</option>
+                  <option value="xml">XML</option>
+                  <option value="html">HTML</option>
+                  <option value="javascript">JavaScript</option>
+                </select>
+              </label>
               <button id="formatBodyBtn" class="btn small ghost" title="Pretty-print the body as JSON">Beautify JSON</button>
               <span class="meta" id="bodyFormatNote"></span>
             </div>
-            <div class="code-wrap">
-              <div id="bodyGutter" class="line-gutter" aria-hidden="true"></div>
-              <pre id="bodyHighlight" class="code-highlight" aria-hidden="true"></pre>
-              <textarea id="bodyInput" class="code" spellcheck="false" placeholder='{ "name": "Ada" }'></textarea>
+            <div id="bodyRawWrap">
+              <div class="code-wrap">
+                <div id="bodyGutter" class="line-gutter" aria-hidden="true"></div>
+                <pre id="bodyHighlight" class="code-highlight" aria-hidden="true"></pre>
+                <textarea id="bodyInput" class="code" spellcheck="false" placeholder='{ "name": "Ada" }'></textarea>
+              </div>
+            </div>
+            <div id="bodyUrlencodedWrap" class="body-fields-wrap" hidden>
+              <div id="urlencodedRows" class="header-rows"></div>
+              <button id="addUrlencodedBtn" class="btn small ghost" type="button">+ Add field</button>
+            </div>
+            <div id="bodyFormdataWrap" class="body-fields-wrap" hidden>
+              <div id="formdataRows" class="header-rows"></div>
+              <button id="addFormdataBtn" class="btn small ghost" type="button">+ Add field</button>
+            </div>
+            <div id="bodyFileWrap" class="body-fields-wrap" hidden>
+              <div class="body-file-row">
+                <button id="bodyFileChooseBtn" class="btn small ghost" type="button">Choose file</button>
+                <input id="bodyFileInput" type="file" hidden />
+                <span id="bodyFileNote" class="meta">No file chosen</span>
+                <button id="bodyFileClearBtn" class="btn small ghost" type="button" hidden>Clear</button>
+              </div>
+              <p class="hint">The file bytes are saved with the request so Send and Run collection can use them.</p>
+            </div>
+            <div id="bodyNoneWrap" class="body-fields-wrap" hidden>
+              <p class="hint">This request has no body.</p>
             </div>
           </div>
 
@@ -232,6 +304,43 @@
       <div class="modal-foot">
         <button class="btn ghost" data-close="requestModal">Cancel</button>
         <button id="createRequestBtn" class="btn primary">Create request</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Collection / folder auth and scripts -->
+  <div id="scopeModal" class="modal" hidden>
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3 id="scopeTitle">Collection settings</h3>
+        <button class="icon-btn" data-close="scopeModal">✕</button>
+      </div>
+      <p class="hint">These auth settings and scripts apply to requests inside it unless a request or closer folder overrides them.</p>
+      <div class="panel-toolbar">
+        <label class="auth-type">
+          <span class="field-label">Auth type</span>
+          <select id="scopeAuthType">
+            <option value="none">No auth</option>
+            <option value="bearer">Bearer token</option>
+            <option value="basic">Basic auth</option>
+            <option value="apikey">API key</option>
+            <option value="oauth2">OAuth 2 token</option>
+          </select>
+        </label>
+        <span id="scopeAuthNote" class="meta"></span>
+      </div>
+      <div id="scopeAuthFields" class="auth-fields"></div>
+      <label class="field">
+        <span class="field-label">Pre-request script</span>
+        <textarea id="scopePre" class="code mini" spellcheck="false" placeholder="// runs before child requests"></textarea>
+      </label>
+      <label class="field">
+        <span class="field-label">Tests script</span>
+        <textarea id="scopeTests" class="code mini" spellcheck="false" placeholder='pm.test("status", () => { pm.expect(pm.response.code).to.equal(200); });'></textarea>
+      </label>
+      <div class="modal-foot">
+        <button class="btn ghost" type="button" data-close="scopeModal">Cancel</button>
+        <button id="saveScopeBtn" class="btn primary" type="button">Save</button>
       </div>
     </div>
   </div>
@@ -459,13 +568,31 @@
     <div class="modal-card wider">
       <div class="modal-head">
         <h3>Run collection</h3>
-        <button class="icon-btn" data-close="runnerModal">✕</button>
+        <button id="runnerCloseX" class="icon-btn" data-close="runnerModal" title="Close" aria-label="Close run window">✕</button>
       </div>
 
       <div id="runnerSelect" class="runner-select">
         <div class="runner-toolbar">
           <span id="runnerCount" class="meta"></span>
-          <button id="runnerSelectAllBtn" class="btn small ghost" type="button">Select all</button>
+          <div class="runner-toolbar-right">
+            <label class="runner-delay">
+              <span class="field-label">Dataset use</span>
+              <select id="runnerDatasetMode" title="How this run uses saved datasets">
+                <option value="none">No dataset</option>
+                <option value="same">Same dataset for all</option>
+                <option value="each">Different dataset for each request</option>
+              </select>
+            </label>
+            <label class="runner-delay" id="runnerDatasetWrap" hidden>
+              <span class="field-label">Dataset</span>
+              <select id="runnerDataset" title="Run every request once per row of this dataset"></select>
+            </label>
+            <label class="runner-delay">
+              <span class="field-label">Delay (ms)</span>
+              <input id="runnerDelay" type="number" min="0" max="5000" step="50" value="250" title="Wait time between requests in milliseconds" />
+            </label>
+            <button id="runnerSelectAllBtn" class="btn small ghost" type="button">Select all</button>
+          </div>
         </div>
         <div id="runnerList" class="runner-list"></div>
       </div>
@@ -482,6 +609,9 @@
 
       <div class="modal-foot">
         <button id="runnerExportBtn" class="btn ghost" type="button" disabled>Export report</button>
+        <button id="runnerStopBtn" class="btn ghost" type="button" hidden>Stop</button>
+        <button id="runnerRetryBtn" class="btn ghost" type="button" hidden>Retry failed</button>
+        <button id="runnerBackBtn" class="btn ghost" type="button" hidden>Back</button>
         <button id="runnerRunBtn" class="btn primary" type="button">Run</button>
         <button id="runnerCloseBtn" class="btn ghost" type="button">Cancel</button>
       </div>
@@ -495,13 +625,40 @@
         <h3>Test run report</h3>
         <button class="icon-btn" data-close="reportModal">✕</button>
       </div>
-      <div id="reportSummary" class="report-summary"></div>
-      <p class="hint report-hint">Click a request row to see its test results and response.</p>
-      <div id="reportTable" class="report-table-wrap"></div>
+      <div class="dataset-layout report-layout">
+        <aside class="dataset-side">
+          <div class="dataset-side-head">
+            <span class="field-label">Saved runs</span>
+          </div>
+          <div id="reportList" class="dataset-list"></div>
+        </aside>
+        <div class="report-main">
+          <div id="reportSummary" class="report-summary"></div>
+          <p class="hint report-hint">Click a request row to see its test results and response.</p>
+          <div id="reportTable" class="report-table-wrap"></div>
+        </div>
+      </div>
       <div class="modal-foot">
         <button id="exportJsonBtn" class="btn ghost">Export JSON</button>
         <button id="exportHtmlBtn" class="btn ghost">Export HTML</button>
+        <button id="exportCsvBtn" class="btn ghost">Export CSV</button>
         <button class="btn primary" data-close="reportModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Request history -->
+  <div id="historyModal" class="modal" hidden>
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Request history</h3>
+        <button class="icon-btn" data-close="historyModal">✕</button>
+      </div>
+      <p class="hint">Requests from Send and Run collection, newest first. Click a row to open the request. Only the last 50 are kept.</p>
+      <div id="historyList" class="history-list"></div>
+      <div class="modal-foot">
+        <button id="clearHistoryBtn" class="btn ghost danger" type="button">Clear history</button>
+        <button class="btn primary" type="button" data-close="historyModal">Close</button>
       </div>
     </div>
   </div>

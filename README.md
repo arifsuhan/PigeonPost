@@ -91,9 +91,9 @@ The app starts empty. Two sample files live in `samples/`.
 
 3. Confirm the environment dropdown shows **Demo Environment**.
 
-4. Click **Run collection**.
+4. Click **Run collection**. The run window lists all 3 requests, ticked. Click **Run 3 requests**.
 
-You should see the report modal with 3 requests and their test results (the *Create post* request uses a fake token, so expect an auth/status failure against the live API — that's the demo working as intended).
+A progress bar and a live report table fill in as the run goes (the *Create post* request uses a fake token, so expect an auth/status failure against the live API — that's the demo working as intended). Click **Export report** in the run window, or in the top bar, to open the report window with the 3 test results.
 
 ### Importing your own work
 
@@ -111,9 +111,10 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Create a folder / subfolder | **+ Folder** in the tree, or **+** on any folder row to add a folder inside it |
 | Create a request | **+ Request** in the tree — fill the form, or switch to **Import cURL** and paste a command |
 | Open a request | Left sidebar tree (folders nest and collapse). Each request opens in its own tab, so you can keep several open |
+| Find a request | Type in the **Find a request** box above the collection tree — only requests whose name matches stay, folders with no match hide, and collapsed folders open while the filter is set. The filter clears when you switch collection |
 | Switch between open requests | Click a tab above the request bar; use ‹ / › to scroll the tab strip when it is full |
 | Close tabs | ✕ on a tab, or **⋯** at the end of the tab strip → **Close other tabs** / **Close all tabs** |
-| Save a request | **Save** beside **Send** (changes also save automatically) |
+| Save a request | **Save** beside **Send**, or **Ctrl+S** (Cmd+S on macOS) (changes also save automatically) |
 | Move a request to another folder | **⋯** beside the request row → **Move to folder…** → pick a folder (or Root) → **Move** |
 | Rename a request | **⋯** beside the request row → **Rename request** |
 | Duplicate a request | **⋯** beside the request row → **Duplicate request**; the copy goes below the original in the same folder |
@@ -123,32 +124,41 @@ You should see the report modal with 3 requests and their test results (the *Cre
 | Move the response pane | **Right** / **Bottom** button in the response header — puts the response beside the request or below it. The choice is remembered in `localStorage` (`mp-response-side`). Below 860px wide the response always stays below |
 | Change method / URL | Top request bar |
 | Edit headers | **Headers** tab |
-| Edit raw JSON body | **Body** tab |
+| Edit query parameters | **Params** tab — tick a row to send it, or untick it to keep the row saved. The rows stay in sync with the URL query string. `{{variables}}` work in keys and values |
+| Set request auth | **Auth** tab — pick **Inherit from collection/folder**, **No auth**, **Bearer token**, **Basic auth**, **API key** (header or query) or **OAuth 2 token**, then type the values. The values can use `{{variables}}`. **Inherit** uses the nearest collection or folder auth; **No auth** turns it off for this request. The auth applies to **Send**, **Run collection**, the **cURL** tab and **History** |
+| Set collection or folder auth and scripts | **Settings** above the tree, or **Folder settings…** in a folder's **⋯** menu — edit auth, Pre-request and Tests scripts. Requests inside inherit them; request settings win, and a closer folder wins over the collection |
+| Edit the request body | **Body** tab — pick **None**, **Raw** (JSON, Text, XML, HTML or JavaScript), **x-www-form-urlencoded**, **form-data** (text fields and file uploads) or **Binary file**. File bytes are saved with the request so Send and Run collection can use them |
+| Import form-data from cURL | New request → **Import cURL** — `-F 'key=value'` and `-F 'file=@path'` create form-data fields. Pick the file again in the Body tab before you send it |
 | Edit test script | **Tests** tab (JavaScript colours, `{{variables}}` in orange) |
 | Edit pre-request script | **Pre-request** tab (JavaScript colours, `{{variables}}` in orange) |
-| Send one request | **Send** |
+| Send one request | **Send**, or **Ctrl+Enter** (Cmd+Enter on macOS) |
 | Switch the active collection | **Collection** dropdown in the top bar; the sidebar shows only the selected collection. Open tabs stay, and clicking a tab of another collection switches back to it |
 | Colour-code and beautify a JSON body | **Beautify JSON** in the **Body** tab; the editor is syntax-highlighted as you type. `{{variable}}` placeholders are coloured in the URL and the body |
 | Read a highlighted response | **Body** tab is auto-prettified with JSON colours; **Headers** shows coloured keys/values |
 | Add a starter test script | **Insert starter tests** in the **Tests** tab (new requests get one automatically) |
-| Generate reusable test data | **Test data** in the **More** menu (beside **Export report**) — Manual grid, Script, Regex or Rule |
-| Build a test matrix | **Test matrix** in the **More** menu (beside **Export report**) — link a collection's APIs to generated data cases |
-| Run selected requests | **Run collection** opens a window that lists every request in the selected collection, all ticked. Untick the ones you do not want, or press **Select all** / **Clear all**. Then press **Run N requests**. A progress bar, a live report table and the current request's response (with start and finish time) update after each request. Click any row of the live table to see that request's full details (status, tests, request, response headers, body, logs). **Export report** opens the report window with the run results. **Close** ends the window |
+| Generate reusable test data | **More** menu in the top bar → **Test data** — Manual grid, Script, Regex or Rule |
+| Build a test matrix | **More** menu in the top bar → **Test matrix** — link a collection's APIs to generated data cases |
+| Run selected requests | **Run collection** in the top bar opens a window that lists every request in the selected collection, all ticked. Untick the ones you do not want, or press **Select all** / **Clear all**. Set **Delay (ms)** between requests (default 250, range 0–5000) if you want pauses. Set **Times** on any request (default 1) to run it again. Use **Dataset use** to pick **No dataset**, **Same dataset for all** (choose one dataset) or **Different dataset for each request** (each request has its own dataset list, default **No dataset**). With a dataset, each request runs once per dataset row and each row field becomes a `{{field}}` variable; each repeat runs all rows. The window shows one case per request run. Then press **Run N requests** (or **Run N cases**). A progress bar, a live report table and the current request's response (with start and finish time) update after each request. Click any row of the live table to see that request's full details (status, tests, request, response headers, body, logs). After the run, **Export report** in the run window opens the report window with the run results, the **Run** button becomes **Close**, and **Back** beside it returns to the request list with all choices kept. **Cancel** closes the window before a run starts |
+| Stop a collection run | **Stop** in the run window — the request in progress finishes, the next request does not start. The progress line adds **stopped**, and the results so far stay. During a run, **Cancel** and the header ✕ are hidden, and a click on the dimmed background does nothing. **Stop** is the only way out |
+| Retry failed requests | **Retry N failed** in the run window after a run with failures (an error or a failed test). It starts a new run with only those requests (or cases), and keeps the runtime variables from the last run. A retried dataset case uses the same row values. The table and report show only the retry run |
+| Open the last report | **Export report** in the top bar — it turns on after a **Send**, a run, or when saved runs exist (after a page reload). It opens the report window for the last run, or for the last sent request when no run has happened. With no live result, it shows the newest saved run |
+| Browse saved runs | Each finished collection run is saved to `data/reports.json` (newest 10 kept). The **Saved runs** column in the report window lists **Latest** and the saved runs, newest first. Click a run to show it |
+| Open request history | **More** menu in the top bar → **History** — requests sent by **Send** and **Run collection**, newest first (last 50 kept). Click a row to open the original request. If the original is gone, the request is copied into the active collection. **Clear history** removes all rows |
 | Copy a ready-to-run cURL command | **cURL** tab (resolved with the active environment) |
 | See line numbers | **Headers**, **Body**, **Tests**, **Pre-request** and **cURL** each show a line index on the left. Long lines scroll sideways, so the numbers stay in line with the code |
 | Rename a collection | ✎ next to the selected collection name in the sidebar |
 | Rename an environment | Change the name in **Edit** |
-| Export collections and environments | **More** menu (beside **Export report**) → **Export…**, tick the items (or **Select all**), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |
+| Export collections and environments | **More** menu in the top bar → **Export…**, tick the items (the **Select all** button ticks or clears a whole list), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |
 | Show the Tests or Pre-request editor full screen | **Full screen** in the **Tests** or **Pre-request** tab; press **Esc** or **Exit full screen** to go back |
 | Delete a collection | ✕ next to the selected collection name in the sidebar |
 | Delete an environment | **Edit** → **Delete environment** in the modal (open while it is selected) |
 | View assertions | **Test results** tab |
 | View test results and the response for each request | In the report, click a request row. The row opens its tests, request, response headers, response body and logs |
 | View console output | **Logs** tab |
-| Export results | **Export JSON** / **Export HTML** in the report. The export has the request details, tests, response headers and response body for each request |
+| Export results | **Export JSON** / **Export HTML** / **Export CSV** in the report window. The export covers the report on screen: the live result or the selected saved run. JSON and HTML have the request details, tests, response headers and response body for each request. CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error |
 | Manage variables | **Environment** dropdown + **Edit** |
 
-Changes to requests and scripts save automatically (debounced) back to `data/collections.json`; **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
+Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
 
 ### Test data modes
 
@@ -169,7 +179,7 @@ A matrix links one imported collection to one dataset: every request in the coll
 
 ```
 .
-├── app.py                 # Flask routes: import, execute proxy, environments, test data
+├── app.py                 # Flask routes: import, execute proxy, environments, test data, history, reports
 ├── requirements.txt
 ├── setup.md
 ├── features.md            # Product/spec notes
@@ -184,7 +194,9 @@ A matrix links one imported collection to one dataset: every request in the coll
 └── data/                  # Created on first write (gitignored)
     ├── collections.json
     ├── environments.json
-    └── testdata.json       # Saved datasets + matrices
+    ├── testdata.json       # Saved datasets + matrices
+    ├── history.json        # Recent sent requests
+    └── reports.json        # Saved run reports
 ```
 
 ## Backend API (for reference)
@@ -205,6 +217,12 @@ A matrix links one imported collection to one dataset: every request in the coll
 | `DELETE` | `/api/testdata/datasets/<id>` | Delete a dataset and its matrices |
 | `POST` | `/api/testdata/matrices` | Create/update `{ id?, name, collectionId, datasetId, cells }` |
 | `DELETE` | `/api/testdata/matrices/<id>` | Delete a matrix |
+| `GET` | `/api/history` | List recent sent requests (newest first) |
+| `POST` | `/api/history` | Add one history entry; keeps the last 50 |
+| `DELETE` | `/api/history` | Clear the history |
+| `GET` | `/api/reports` | List saved run summaries |
+| `POST` | `/api/reports` | Save a run `{ at, collectionId, collectionName, results }`; keeps the last 10 |
+| `GET` | `/api/reports/<id>` | One saved run with full results |
 | `POST` | `/api/execute` | Proxy `{ method, url, headers, body }` |
 
 ---
@@ -251,7 +269,7 @@ Only Postman Collection **v2.0/v2.1** format is supported. Re-export from Postma
 Writes go to `data/`. Verify the directory is writable and not excluded by your filesystem.
 
 **`pm.sendRequest` errors**
-Not implemented in this build. Use a test script only for assertions and variable writes; chain requests with the Collection Runner instead.
+`pm.sendRequest` is supported in Pre-request and Tests scripts. It sends through the same Flask proxy, with the active variables, environment and inherited auth. Give a full `http://` or `https://` URL. Errors come back in the callback's first argument.
 
 ---
 
@@ -263,4 +281,4 @@ Stop the server, then:
 rm -rf data
 ```
 
-This deletes all imported collections, environments, test datasets and matrices. Restart the app for a clean workspace.
+This deletes all imported collections, environments, test datasets and matrices, request history and saved run reports. Restart the app for a clean workspace.

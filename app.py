@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import os
+import shutil
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -18,23 +23,63 @@ DATA_DIR.mkdir(exist_ok=True)
 COLLECTIONS_PATH = DATA_DIR / "collections.json"
 ENVIRONMENTS_PATH = DATA_DIR / "environments.json"
 TEST_DATA_PATH = DATA_DIR / "testdata.json"
+HISTORY_PATH = DATA_DIR / "history.json"
+REPORTS_PATH = DATA_DIR / "reports.json"
 DATASET_MODES = {"manual", "script", "regex", "rule"}
+HISTORY_LIMIT = 50
+REPORT_LIMIT = 10
 
 
 # --------------------------------------------------------------------------- #
 # Storage helpers
 # --------------------------------------------------------------------------- #
+def _backup_path(path: Path) -> Path:
+    return path.with_name(path.name + ".bak")
+
+
 def _load(path: Path, default):
-    if not path.exists():
-        return default
+    """Read a JSON file. Use the last good backup if the file is broken."""
+    for candidate in (path, _backup_path(path)):
+        if not candidate.exists():
+            continue
+        try:
+            return json.loads(candidate.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+    return default
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Make the rename durable. Some systems do not allow this; ignore errors."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return default
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 def _save(path: Path, value) -> None:
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False), encoding="utf-8")
+    """Write JSON safely: temp file, flush to disk, keep a backup, then rename."""
+    payload = json.dumps(value, indent=2, ensure_ascii=False)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path.exists():
+            shutil.copy2(path, _backup_path(path))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _fsync_dir(path.parent)
 
 
 def load_collections() -> list:
@@ -67,6 +112,24 @@ def load_test_data() -> dict:
 
 def save_test_data(data: dict) -> None:
     _save(TEST_DATA_PATH, data)
+
+
+def load_history() -> list:
+    data = _load(HISTORY_PATH, [])
+    return data if isinstance(data, list) else []
+
+
+def save_history(items: list) -> None:
+    _save(HISTORY_PATH, items)
+
+
+def load_reports() -> list:
+    data = _load(REPORTS_PATH, [])
+    return data if isinstance(data, list) else []
+
+
+def save_reports(items: list) -> None:
+    _save(REPORTS_PATH, items)
 
 
 def count_requests(node: dict) -> int:
@@ -323,8 +386,133 @@ def delete_matrix(matrix_id: str):
 
 
 # --------------------------------------------------------------------------- #
+# Request history: recent requests sent from the browser
+# --------------------------------------------------------------------------- #
+@app.get("/api/history")
+def list_history():
+    return jsonify(load_history())
+
+
+@app.post("/api/history")
+def add_history():
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid payload"}), 400
+
+    raw_headers = payload.get("headers")
+    raw_path = payload.get("path")
+    entry = {
+        "id": uuid.uuid4().hex[:10],
+        "at": int(payload.get("at") or time.time() * 1000),
+        "name": str(payload.get("name") or "Request"),
+        "collectionId": str(payload.get("collectionId") or ""),
+        "collectionName": str(payload.get("collectionName") or ""),
+        "path": [str(part) for part in raw_path] if isinstance(raw_path, list) else [],
+        "method": str(payload.get("method") or "GET").upper(),
+        "url": str(payload.get("url") or ""),
+        "status": payload.get("status"),
+        "statusText": str(payload.get("statusText") or ""),
+        "timeMs": int(payload.get("timeMs") or 0),
+        "error": str(payload.get("error") or ""),
+        "headers": raw_headers if isinstance(raw_headers, dict) else {},
+        "body": payload.get("body") if isinstance(payload.get("body"), str) else "",
+    }
+    items = load_history()
+    items.insert(0, entry)
+    save_history(items[:HISTORY_LIMIT])
+    return jsonify(entry)
+
+
+@app.delete("/api/history")
+def clear_history():
+    save_history([])
+    return jsonify({"ok": True})
+
+
+# --------------------------------------------------------------------------- #
+# Saved run reports
+# --------------------------------------------------------------------------- #
+def summarize_results(results: list) -> dict:
+    rows = [result for result in results if isinstance(result, dict)]
+    passed = failed = errors = duration = 0
+    for result in rows:
+        duration += int(result.get("timeMs") or 0)
+        if result.get("error"):
+            errors += 1
+        for test in result.get("tests") or []:
+            if isinstance(test, dict) and test.get("passed"):
+                passed += 1
+            else:
+                failed += 1
+    return {
+        "total": len(rows),
+        "passed": passed,
+        "failed": failed,
+        "errors": errors,
+        "duration": duration,
+    }
+
+
+def report_summary(entry: dict) -> dict:
+    return {
+        "id": entry.get("id", ""),
+        "at": entry.get("at", 0),
+        "collectionId": entry.get("collectionId", ""),
+        "collectionName": entry.get("collectionName", ""),
+        "summary": entry.get("summary", {}),
+    }
+
+
+@app.get("/api/reports")
+def list_reports():
+    return jsonify([report_summary(entry) for entry in load_reports()])
+
+
+@app.post("/api/reports")
+def add_report():
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid payload"}), 400
+    results = payload.get("results")
+    if not isinstance(results, list) or not results:
+        return jsonify({"error": "A report needs at least one result"}), 400
+
+    entry = {
+        "id": uuid.uuid4().hex[:10],
+        "at": int(payload.get("at") or time.time() * 1000),
+        "collectionId": str(payload.get("collectionId") or ""),
+        "collectionName": str(payload.get("collectionName") or "Collection"),
+        "summary": summarize_results(results),
+        "results": results,
+    }
+    reports = load_reports()
+    reports.insert(0, entry)
+    save_reports(reports[:REPORT_LIMIT])
+    return jsonify(report_summary(entry))
+
+
+@app.get("/api/reports/<report_id>")
+def get_report(report_id: str):
+    for entry in load_reports():
+        if entry.get("id") == report_id:
+            return jsonify(entry)
+    return jsonify({"error": "Report not found"}), 404
+
+
+# --------------------------------------------------------------------------- #
 # Request execution (server-side proxy avoids browser CORS limits)
 # --------------------------------------------------------------------------- #
+def _decode_base64(value) -> bytes:
+    """Decode browser file data. Raises ValueError on bad input."""
+    text = str(value or "")
+    if not text:
+        return b""
+    try:
+        return base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("Invalid file data") from exc
+
+
 @app.post("/api/execute")
 def execute():
     payload = request.get_json(silent=True) or {}
@@ -332,11 +520,16 @@ def execute():
     url = (payload.get("url") or "").strip()
     headers = payload.get("headers") or {}
     body = payload.get("body")
+    body_mode = payload.get("bodyMode") or "raw"
+    form_data = payload.get("formData") or []
+    file_payload = payload.get("file") or {}
 
     if not url.startswith(("http://", "https://")):
         return jsonify({"error": "URL must start with http:// or https://"}), 400
     if not isinstance(headers, dict):
         return jsonify({"error": "'headers' must be an object"}), 400
+    if body_mode not in {"none", "raw", "urlencoded", "formdata", "file"}:
+        return jsonify({"error": "Unknown body mode"}), 400
 
     # HTTP header values cannot carry surrounding whitespace or line breaks;
     # exported collections often contain values like " application/json".
@@ -348,13 +541,59 @@ def execute():
         value = " ".join(str(raw_value).splitlines()).strip()
         clean_headers[key] = value
 
+    def header_present(name: str) -> bool:
+        return any(key.lower() == name.lower() for key in clean_headers)
+
+    data_param = None
+    files_param = None
+    try:
+        if body_mode == "formdata":
+            if not isinstance(form_data, list):
+                return jsonify({"error": "'formData' must be a list"}), 400
+            parts = []
+            for entry in form_data:
+                if not isinstance(entry, dict):
+                    continue
+                key = str(entry.get("key") or "")
+                if not key:
+                    continue
+                if entry.get("type") == "file":
+                    raw_bytes = _decode_base64(entry.get("data"))
+                    filename = str(entry.get("fileName") or "file")
+                    content_type = str(entry.get("contentType") or "application/octet-stream")
+                    parts.append((key, (filename, raw_bytes, content_type)))
+                else:
+                    # Text fields also use multipart/form-data (no filename).
+                    parts.append((key, (None, str(entry.get("value") or ""))))
+            # Let requests add the multipart boundary.
+            clean_headers = {k: v for k, v in clean_headers.items() if k.lower() != "content-type"}
+            data_param = None
+            files_param = parts or None
+        elif body_mode == "file":
+            if not isinstance(file_payload, dict):
+                return jsonify({"error": "'file' must be an object"}), 400
+            data_param = _decode_base64(file_payload.get("data"))
+            if not header_present("Content-Type"):
+                clean_headers["Content-Type"] = str(
+                    file_payload.get("contentType") or "application/octet-stream"
+                )
+        elif body_mode == "urlencoded":
+            data_param = body.encode("utf-8") if isinstance(body, str) and body else None
+            if data_param is not None and not header_present("Content-Type"):
+                clean_headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif body_mode == "raw":
+            data_param = body.encode("utf-8") if isinstance(body, str) and body else None
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
     started = time.perf_counter()
     try:
         response = requests.request(
             method,
             url,
             headers=clean_headers,
-            data=body.encode("utf-8") if isinstance(body, str) and body else None,
+            data=data_param,
+            files=files_param,
             timeout=(10, 30),
             allow_redirects=True,
         )

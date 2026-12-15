@@ -1,188 +1,201 @@
-# Basic API Testing with Postman
+# Mini Postman — Features
 
-A focused guide to the essentials: **import a collection → set environment variables → write test scripts → run the tests → get a report.**
-
----
-
-## 1. Import a Postman Collection
-
-A collection is a JSON file (usually `*.postman_collection.json`) that holds requests, folders, and scripts.
-
-**Desktop / web app:**
-1. Click **Import** (top-left).
-2. Drop the `.json` file, paste a raw JSON link, or paste a `curl` command.
-3. Choose the target workspace and confirm.
-
-**Command line (Postman CLI):**
-```bash
-postman collection import --file ./my-api.postman_collection.json
-```
-**Newman (Node.js):** imports on the fly — no import step needed:
-```bash
-newman run ./my-api.postman_collection.json
-```
-
-> Tip: to import and use the collection immediately, export the environment too (`*.postman_environment.json`) and import it the same way.
+A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` and stores your work in JSON files under `data/`. The browser runs test scripts and the Flask backend sends the HTTP requests, so browser CORS rules do not block calls to other APIs.
 
 ---
 
-## 2. Environment Variables
+## 1. Collections
 
-Variables keep data like base URLs, tokens, and IDs out of your requests.
+- **Import** Postman collections in v2.0 or v2.1 JSON format, by file picker or JSON payload.
+- **Create** an empty collection with **+ Collection**.
+- **Rename** a collection with ✎, and **delete** it with ✕ in the sidebar.
+- **Folders** nest to any depth. Add a folder with **+ Folder** or the **+** on a folder row. Click a folder to collapse or expand it.
+- **Requests** live in folders or at the root. Each request row has a **⋯** menu:
+  - **Move to folder…**
+  - **Rename request**
+  - **Duplicate request**
+  - **Delete request**
+  - Folders also have **Delete folder**.
+- **Create a request** with **+ Request**. Type the method, URL, headers and body in the form, or switch to **Import cURL** and paste a `curl` command.
+- **Export** one or more collections and environments as Postman JSON files from **More → Export…**.
+- **Find a request:** type in the **Find a request** box above the tree. Only requests with a matching name show. Folders with no match hide. Collapsed folders open while the filter is set. The filter clears when you switch collection.
 
-**Create an environment:**
-1. Click the **environment selector** (top-right) → **+ Add**.
-2. Add rows, e.g.:
+## 2. Request Editor
 
-| Variable | Type | Value |
-|---|---|---|
-| `baseUrl` | default | `https://api.example.com` |
-| `token` | secret | `abc123...` |
-| `userId` | default | (leave empty — set at runtime) |
+- Methods: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
+- **Tabs:** Headers, Params, Auth, Body, Tests, Pre-request, cURL.
+- **Headers:** one row per header. Add rows with **+ Add header**.
+- **Params:** query parameters use rows with a tick box, key and value. Ticked rows are sent. Unticked rows stay in the request but are not sent. The table and the URL query string stay in sync as you edit either one. `{{variables}}` work in keys and values.
+- **Auth:** pick a type in the **Auth** tab:
+  - **Inherit from collection/folder** — uses the nearest collection or folder auth.
+  - **No auth** — turns auth off for this request, even when a parent sets auth.
+  - **Bearer token** — sends `Authorization: Bearer <token>`.
+  - **Basic auth** — sends `Authorization: Basic <username:password>`.
+  - **API key** — sends a key and value in a header or in the URL query.
+  - **OAuth 2 token** — sends a saved access token as `Authorization: Bearer <token>`.
+  Values can use `{{variables}}`. The same auth applies to **Send**, **Run collection**, the **cURL** tab, `pm.sendRequest` and the request saved to **History**. Imported request auth shows in this tab and can be edited.
+- **Collection and folder auth/scripts:** open **Settings** above the tree, or **Folder settings…** in a folder's **⋯** menu. Each collection and folder can have auth, a Pre-request script and a Tests script. Requests inside inherit them:
+  - Auth: a request setting wins; a folder setting wins over the collection; a request or folder with **No auth** turns inherited auth off.
+  - Pre-request scripts run in order: collection, then folders from outer to inner, then the request.
+  - Tests scripts run in order: request, then folders from inner to outer, then collection.
+- **Body:** choose a body type with the selector:
+  - **None** — no body.
+  - **Raw** — text body with a format (JSON, Text, XML, HTML, JavaScript), **Beautify JSON** and live JSON colours.
+  - **x-www-form-urlencoded** — key/value fields. Untick a field to keep it without sending it.
+  - **form-data** — text fields and file fields. File fields hold the picked file data with the request.
+  - **Binary file** — send one file as the raw body.
+  The same body types work in **Send**, **Run collection**, the **cURL** tab, reports and history. The proxy sends multipart bodies with the correct boundary and sets default content types.
+- **Variables:** `{{name}}` placeholders are coloured in the URL and the body. They are resolved when the request is sent.
+- **cURL tab:** shows a ready-to-run `curl` command with the active environment applied. **Copy** puts it on the clipboard.
+- **Line numbers** show in Headers, Body, Tests, Pre-request and cURL. Long lines scroll sideways.
+- **Full screen** opens the Tests or Pre-request editor in full screen. Press `Esc` or **Exit full screen** to go back.
+- **Insert starter tests** adds a starter test script. New requests get one automatically.
+- **Open tabs:** each request opens in its own tab. Click a tab to switch. Use ‹ / › to scroll the tab strip. Close a tab with ✕, or use **⋯** on the tab strip to close other tabs or all tabs. Clicking a tab from another collection switches the active collection to that tab's collection.
+- Changes save automatically to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately.
 
-3. Save, then select it in the dropdown.
+## 3. Environments and Variables
 
-**Scope order** (highest wins):
-`local` → `data` (from a data file) → `environment` → `collection` → `global`
+- Create, edit and delete named environments with key/value rows.
+- Choose the active environment in the **Environment** dropdown. **Edit** opens the editor.
+- **Collections** can also define variables. When names clash, the order is: runtime values → dataset row (in a collection run) → environment → collection.
+- **Runtime variables:** a test script or pre-request script can set a value that later requests in the same run use, for example `pm.environment.set("userId", pm.response.json().id)`.
+- Environments import and export as Postman environment JSON files.
 
-**Use them anywhere with `{{name}}`:**
-```
-GET {{baseUrl}}/users/{{userId}}
-Authorization: Bearer {{token}}
-```
+## 4. Test and Pre-request Scripts
 
-**Set them from test scripts** (chained requests):
-```js
-// Save a value from a response into the environment
-pm.environment.set("userId", pm.response.json().id);
-```
+Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 
-**Dynamic variables** for generated data: `{{$guid}}`, `{{$timestamp}}`, `{{$randomInt}}`.
+- **Pre-request script** runs before the request is sent.
+- **Tests script** runs after the response arrives. Each `pm.test(name, fn)` result is recorded as pass or fail. A thrown error fails the test and shows the message.
+- `console.log`, `info`, `warn` and `error` write to the **Logs** tab.
 
-> Mark tokens as **secret** type so they are masked and not synced in plaintext.
+**Supported `pm` API:**
 
----
+| Object | Members |
+|---|---|
+| `pm.test` | `pm.test(name, fn)` |
+| `pm.expect` | Chai-style chain: `to`, `be`, `been`, `is`, `that`, `which`, `and`, `has`, `have`, `with`, `not`; assertions `equal`/`equals`, `eql`, `a`/`an`, `include`/`contain`, `property`, `lengthOf`, `below`/`lessThan`, `above`/`greaterThan`, `within`, `match`, `oneOf`, and getters `true`, `false`, `null`, `undefined`, `ok`, `empty` |
+| `pm.response` | `code`, `status`, `responseTime`, `responseSize`, `headers.get/has/all`, `text()`, `json()` |
+| `pm.response.to.have` | `status(code)`, `header(name)`, `body(text)`, `jsonSchema(schema)` |
+| `pm.environment` | `get`, `has`, `set`, `unset`, `clear`, `toObject` |
+| `pm.variables`, `pm.globals` | Same methods as `pm.environment` |
+| `pm.collectionVariables` | `get`, `set` |
+| `pm.request` | `url`, `method`, `headers` |
+| `pm.sendRequest` | `pm.sendRequest(urlOrSpec, callback)` — callback style `(err, response)`; returns a Promise too |
 
-## 3. Write Test Scripts
+**JSON schema check** supports `type` (with `integer`), `enum`, `required`, `properties`, `items`, `minimum` and `maximum`.
 
-Tests live on the **Tests** tab of a request, folder, or the whole collection. They run after the response arrives and use the `pm` API.
+**Chained requests:** `pm.sendRequest` accepts a URL string or an object with `url`, `method`, `header`, `body` and `auth`. It sends through the same proxy and uses the active variables and inherited auth. The callback runs before the script finishes, and variable values it sets are available to later requests. The script waits for pending `pm.sendRequest` calls before it ends.
 
-### Basic assertions
-```js
-// Status code
-pm.test("Status is 200", function () {
-  pm.response.to.have.status(200);
-});
+**Limits:**
+- The `pm` object is not available in Test data scripts.
 
-// Response time
-pm.test("Responds under 500ms", function () {
-  pm.expect(pm.response.responseTime).to.be.below(500);
-});
+## 5. Sending a Request
 
-// Header check
-pm.test("Returns JSON", function () {
-  pm.response.to.have.header("Content-Type");
-  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json");
-});
+- **Send** runs the inherited pre-request scripts (collection, folders, request), sends the request through Flask, runs the inherited tests (request, folders, collection), and shows the response. Press **Ctrl+Enter** (Cmd+Enter on macOS) to send from anywhere on the page.
+- The backend proxy (`/api/execute`):
+  - accepts only `http://` and `https://` URLs,
+  - follows redirects,
+  - uses a 10 second connect timeout and a 30 second read timeout,
+  - strips line breaks and surrounding spaces from header values.
+- Request auth from the **Auth** tab, or inherited from a collection or folder, is applied to requests: Bearer token, Basic auth, API key (in header or query), and OAuth 2 access token.
+- Request bodies can be raw text, x-www-form-urlencoded, multipart form-data with file uploads, or a binary file. The proxy sends multipart bodies with the correct boundary.
+- The response pane shows:
+  - status chip with status text, time in ms, and response size,
+  - **Body** (JSON auto-prettified with colours),
+  - **Headers**,
+  - **Test results**,
+  - **Logs**.
+- **Right / Bottom** moves the response beside or below the request. The choice is stored in `localStorage` (`mp-response-side`). Below 860 px wide the response always shows below the request.
 
-// Body field check
-pm.test("Body has expected user", function () {
-  const body = pm.response.json();
-  pm.expect(body).to.have.property("id");
-  pm.expect(body.email).to.eql("test@example.com");
-});
+## 6. Collection Runner and Reports
 
-// Schema check
-pm.test("Matches schema", function () {
-  pm.response.to.have.jsonSchema({
-    type: "object",
-    required: ["id", "email"],
-    properties: { id: { type: "number" }, email: { type: "string" } }
-  });
-});
-```
+- **Run collection** opens a window with every request in the active collection, all ticked. Untick requests you do not want, or use **Select all** / **Clear all**.
+- **Dataset use:** choose how the run uses saved datasets:
+  - **No dataset** (default) — each request runs once per repeat.
+  - **Same dataset for all** — pick one dataset in the **Dataset** list. Each ticked request runs once per dataset row.
+  - **Different dataset for each request** — each request row has its own dataset list. Leave a request on **No dataset** to run it once per repeat.
+  Each row field becomes a `{{field}}` variable for that request. Dataset values override environment values. A script can still set a runtime value.
+- **Times:** each request row has a **Times** box (default 1, range 1–100). It sets how many times the request runs. With a dataset, each repeat runs all dataset rows.
+- The count line shows the number of cases when a dataset or a repeat count is used.
+- **Delay (ms)** sets the wait time between requests. The default is 250 ms. The range is 0 to 5000 ms. There is no wait before the first request or after the last one.
+- Press **Run N requests** (or **Run N cases** with a dataset). The window shows:
+  - a progress bar with a count,
+  - a live report table,
+  - the current request's response, with start and finish times.
+- Each request run is one case. With a dataset, a `Row N` tag names the dataset row. With **Times** above 1, a `Repeat N` tag names the repeat. Click the row to see the row values in the request details.
+- **Stop** ends the run after the request in progress. The current request finishes. The next request does not start. The progress line adds **stopped**, and the results so far stay.
+- **Retry N failed** appears after a run with failed requests. A request fails when it has an error or a failed test. **Retry N failed** starts a new run with only those requests or cases. A retried dataset case keeps its row values. The live table and the report show only the retry run. Runtime variables from the last run stay.
+- **Cancel** closes the window before a run starts. After a run, the **Run** button becomes **Close**, and **Back** beside it returns to the request list with the ticks, **Times** boxes and dataset choices kept. While a run is in progress, the header ✕ is hidden and a click on the dimmed background does nothing. **Stop** is the only way to end the run early.
+- Click any row in the live table to see the details for that request: status, tests, request, response headers, response body and logs.
+- The run summary shows totals: requests, tests passed, tests failed, request errors and total time.
+- Each finished collection run is saved to `data/reports.json`. The newest 10 runs are kept. Stopped runs and retry runs are saved too.
+- **Export report** opens the report window. The left column lists **Latest** and the saved runs, newest first. Click a run to show it, then click a request row to expand its tests, request, response headers, response body and logs. After a page reload, the report window shows the newest saved run until you send or run again.
+- **Export JSON**, **Export HTML** and **Export CSV** save the report on screen (the live result or the selected saved run). CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error.
 
-### Reusable / pre-request scripts
-- **Pre-request** tab: fetch a token, generate a value, or sign a request before it sends.
-- Putting tests or pre-request scripts at **folder or collection level** applies them to every request beneath.
+## 7. Test Data
 
----
+Open **More → Test data**. Datasets are saved to `data/testdata.json` with **Save dataset**.
 
-## 4. Run the Tests
+| Mode | What it does |
+|---|---|
+| Manual | Edit the grid directly. **+ Field** adds a column, **+ Row** adds a record. |
+| Script | Write JavaScript that returns an array of objects, then press **Generate**. It runs in the browser with plain JavaScript. |
+| Regex | Enter a pattern, flags, a field name and sample text. Each match becomes a row. |
+| Rule | Pick a field name, a generator and a row count, then press **Generate**. |
 
-### In the app — Collection Runner
-1. Select the collection → **Run**.
-2. Choose the **environment** and iteration count.
-3. Optionally attach a **CSV/JSON data file** — one run per row, referenced as `{{columnName}}`.
-4. Click **Run**. You get a live pass/fail summary per request.
+**Rule generators:** email, full name, first name, username, phone, UUID, integer, decimal, boolean, date (YYYY-MM-DD), word, sentence, URL.
 
-### From the terminal — Postman CLI
-```bash
-postman collection run <collection-id> \
-  --environment ./env.postman_environment.json
-```
+## 8. Test Matrix
 
-### From the terminal — Newman
-```bash
-newman run ./my-api.postman_collection.json \
-  -e ./env.postman_environment.json \
-  -n 3                # number of iterations
-```
+Open **More → Test matrix**. A matrix links one collection to one dataset:
 
-**Exit codes:** the CLI exits non-zero when a test fails, so a CI step fails automatically.
+- Each request in the collection becomes a row.
+- Each dataset row becomes a case column.
+- Each cell is free text: expected status, a note, or a value to check.
+- **Build table** rebuilds the grid from the selected collection and dataset.
+- **Save matrix** stores the matrix in `data/testdata.json`.
+- Deleting a dataset also deletes the matrices that use it.
 
-**Use in CI** (GitHub Actions example):
-```yaml
-- name: Run API tests
-  run: |
-    npm install -g newman
-    newman run ./my-api.postman_collection.json -e ./env.json
-```
+## 9. Request History
 
----
+Open **More → History**.
 
-## 5. Reports
+- Every request sent by **Send** or **Run collection** is added to the list. The newest is first.
+- The list keeps the last 50 requests in `data/history.json`.
+- Each row shows method, URL, request name, collection, status, time and date.
+- Click a row to open the original request in its collection.
+- If the collection or request is gone, the row makes a copy in the active collection. It copies the method, URL, headers and body. The URL has the variables resolved.
+- **Clear history** removes all entries.
 
-### In-app summary
-The Collection Runner shows, per request: **status, response time, test pass/fail**, plus totals at the top. Click any request to inspect the failing assertion and response.
+## 10. Interface and Storage
 
-### HTML / JSON reports with Newman
-```bash
-newman run ./my-api.postman_collection.json \
-  -e ./env.json \
-  -r cli,json,html \
-  --reporter-json-export ./report/results.json \
-  --reporter-html-export ./report/results.html
-```
-- `cli` — terminal summary
-- `json` — machine-readable, for dashboards/CI artifacts
-- `html` — shareable report with request details and assertion results
+- **Keyboard shortcuts:** **Ctrl+Enter** (Cmd+Enter on macOS) sends the open request. **Ctrl+S** (Cmd+S on macOS) saves the open request. The browser save dialog does not open. Shortcuts are off while a modal window is open.
+- **Theme:** **Light** / **Dark** button in the top bar. The choice is stored in `localStorage` (`mp-theme`). On first visit the app follows the OS colour scheme.
+- **Layout:** top bar, left sidebar with the collection tree, request pane above the response pane. Several areas stack in one column below 860 px wide.
+- **Toast messages** show short status messages and errors.
+- **Saved files:**
 
-### Reports with Postman CLI
-```bash
-postman collection run <collection-id> \
-  --environment ./env.postman_environment.json \
-  --reporters cli,json \
-  --reporter-json-export ./report/results.json
-```
+| File | Contents |
+|---|---|
+| `data/collections.json` | Imported and created collections |
+| `data/environments.json` | Environments and their variables |
+| `data/testdata.json` | Datasets and matrices |
+| `data/history.json` | Recent sent requests (last 50) |
+| `data/reports.json` | Saved run reports (last 10) |
 
-### Scheduled / cloud runs
-Publish the collection to a workspace, then create a **Monitor**: it reruns on a schedule from Postman's cloud, records each run's results, and can alert via Slack, email, or webhook on failures.
-
----
+The `data/` folder is created on the first write and is ignored by git. Each file is saved with a temp-file write and a rename, and the last good copy stays as `<name>.json.bak`. If a file is broken, the app reads the backup copy.
 
 ## Quick Checklist
 
 | Step | Do this |
 |---|---|
-| Import | `Import` → drop `.json`, or `newman run` directly |
-| Environment | Create env, add `baseUrl`/`token`, select it |
-| Variables | Reference as `{{var}}`; set with `pm.environment.set()` |
-| Tests | Add `pm.test(...)` on the **Tests** tab |
-| Run | Collection Runner, `postman collection run`, or `newman run` |
-| Report | Runner summary, or Newman `-r cli,json,html` with export paths |
-| Automate | Fail the build on non-zero exit; schedule a Monitor for ongoing checks |
-
----
-
-*Assumes the Postman desktop/web app (current version) or the Postman CLI/Newman for terminal runs. For advanced features (mocks, monitors, governance, AI), see Postman's docs at [learning.postman.com](https://learning.postman.com).*
+| Import | **Import** → pick a Postman collection or environment `.json` |
+| Environment | Pick or edit an environment in the top bar |
+| Request | Open a request tab, set method, URL, headers and body |
+| Tests | Add `pm.test(...)` in the **Tests** tab |
+| Run | **Send** for one request, **Run collection** for several |
+| Report | Check the report window, then **Export JSON**, **Export HTML** or **Export CSV** |
+| History | Open **More → History** to reopen a request you sent before |
+| Reuse | Build a dataset in **Test data**, link it in **Test matrix** |
+| Share | **More → Export…** → export collections and environments |

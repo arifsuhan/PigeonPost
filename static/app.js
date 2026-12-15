@@ -4,6 +4,9 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+const HISTORY_LIMIT = 50;
+const REPORT_LIMIT = 10;
+
 /* ------------------------------------------------------------------ */
 /* State                                                              */
 /* ------------------------------------------------------------------ */
@@ -18,9 +21,14 @@ const state = {
   runResults: [],
   editingEnvId: null,
   saveTimer: null,
+  pendingSaveCol: null,    // collection waiting for the auto-save timer
   collapsedFolders: new Set(), // "folder/subfolder" keys
   requestMode: "manual",      // new-request modal tab
   moveRequest: null,          // request being moved to another folder
+  requestFilter: "",          // sidebar text filter for the collection tree
+  history: [],                // recent sent requests, newest first
+  reports: [],                // saved run report summaries
+  reportView: null,           // saved run shown in the report window (null = live results)
   datasets: [],               // saved test datasets
   matrices: [],               // saved test matrices
   datasetDraft: null,
@@ -30,9 +38,19 @@ const state = {
   runnerNodes: [],            // requests listed in the run window
   runnerSelected: new Set(),  // indexes of the ticked requests
   runnerRunning: false,
+  runnerDone: false,          // the last run ended; the Run button closes the window
+  runnerStop: false,          // Stop pressed: end the run after the current request
+  runnerDelayCancel: null,    // wakes the wait between requests when Stop is pressed
+  runnerLastCases: [],        // cases of the last run: { node, rowNumber, rowVars, repeatNumber }
+  runnerDatasetMode: "none",  // "none" | "same" | "each"
+  runnerDatasetId: "",        // dataset for "same" mode (empty = none)
+  runnerRepeats: new Map(),   // node index -> times to run (default 1)
+  runnerItemDatasets: new Map(), // node index -> dataset id for "each" mode
   tabs: [],                   // open requests: { id, collectionId, collectionName, item }
   activeTabId: null,
   tabSeq: 0,
+  scopeTarget: null,          // collection or folder being edited in scopeModal
+  scopeDraft: null,           // { auth, event } draft for that scope
 };
 
 /* ------------------------------------------------------------------ */
@@ -231,6 +249,17 @@ function formatBytes(n) {
 function showModal(id) { $("#" + id).hidden = false; }
 function hideModal(id) { $("#" + id).hidden = true; }
 
+/* Close a modal from a user click. The run window stays open during a run. */
+function closeModal(id) {
+  if (id === "runnerModal" && state.runnerRunning) return;
+  hideModal(id);
+}
+
+/* True when any modal is open. Keyboard shortcuts stay off while it is. */
+function anyModalOpen() {
+  return $$(".modal").some((modal) => !modal.hidden);
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
@@ -248,7 +277,9 @@ function activeEnvironment() {
   return state.environments.find((env) => env.id === state.activeEnvId) || null;
 }
 
-function collectVars() {
+/* Variables for one request: collection, environment, dataset row, then runtime.
+   A dataset row overrides the environment; scripts can still set runtime values. */
+function collectVars(rowVars = null) {
   const vars = {};
   for (const v of state.activeCollection?.raw?.variable || []) {
     if (v && v.key) vars[v.key] = v.value;
@@ -256,6 +287,7 @@ function collectVars() {
   for (const v of activeEnvironment()?.values || []) {
     if (v && v.key && v.enabled !== false) vars[v.key] = v.value;
   }
+  if (rowVars) Object.assign(vars, rowVars);
   Object.assign(vars, state.runtimeVars);
   return vars;
 }
@@ -370,6 +402,7 @@ async function deleteCollection(id, name) {
       state.activeCollection = null;
       state.selected = null;
       state.activeTabId = null;
+      setRequestFilter("");
       clearEditor();
       renderTree();
       renderTabs();
@@ -397,6 +430,7 @@ async function selectCollection(id) {
     state.activeCollection = { id, name: summary?.name || raw.info?.name || "Collection", raw };
     state.selected = null;
     state.activeTabId = null;
+    setRequestFilter("");
     renderCollectionList();
     renderTree();
     renderTabs();
@@ -406,9 +440,28 @@ async function selectCollection(id) {
   }
 }
 
+function setRequestFilter(value) {
+  state.requestFilter = value;
+  const input = $("#treeSearch");
+  if (input) input.value = value;
+}
+
+function requestMatches(item, query) {
+  return (item.name || "Request").toLowerCase().includes(query);
+}
+
+function folderHasMatch(folder, query) {
+  return (folder.item || []).some((child) =>
+    Array.isArray(child.item)
+      ? folderHasMatch(child, query)
+      : (child.request ? requestMatches(child, query) : false));
+}
+
 function renderTree() {
   const tree = $("#collectionTree");
   tree.innerHTML = "";
+  const searchWrap = $("#treeSearchWrap");
+  if (searchWrap) searchWrap.hidden = !state.activeCollection;
   if (!state.activeCollection) {
     tree.innerHTML = '<p class="empty">Import a collection, or create one with <b>+ Collection</b>.</p>';
     return;
@@ -431,7 +484,16 @@ function renderTree() {
   folderBtn.title = "Create a folder in this collection";
   folderBtn.addEventListener("click", () => createFolder(null));
 
-  actions.append(requestBtn, folderBtn);
+  const settingsBtn = document.createElement("button");
+  settingsBtn.type = "button";
+  settingsBtn.className = "btn small ghost";
+  settingsBtn.textContent = "Settings";
+  settingsBtn.title = "Collection auth and shared scripts";
+  settingsBtn.addEventListener("click", () => openScopeSettings(
+    state.activeCollection.raw, `Collection: ${state.activeCollection.name || "Collection"}`,
+  ));
+
+  actions.append(requestBtn, folderBtn, settingsBtn);
   tree.appendChild(actions);
 
   const items = state.activeCollection.raw.item || [];
@@ -442,7 +504,14 @@ function renderTree() {
     tree.appendChild(empty);
     return;
   }
-  renderItems(items, 0, tree, []);
+  const query = state.requestFilter.trim().toLowerCase();
+  renderItems(items, 0, tree, [], query);
+  if (query && !tree.querySelector(".tree-row")) {
+    const empty = document.createElement("p");
+    empty.className = "empty";
+    empty.textContent = `No requests match "${state.requestFilter.trim()}".`;
+    tree.appendChild(empty);
+  }
 }
 
 function countRequests(items) {
@@ -454,11 +523,13 @@ function countRequests(items) {
   return total;
 }
 
-function renderItems(items, depth, container, path) {
+function renderItems(items, depth, container, path, query = "") {
   for (const item of items) {
     if (Array.isArray(item.item)) {
-      renderFolder(item, depth, container, [...path, item.name || "Folder"]);
+      if (query && !folderHasMatch(item, query)) continue;
+      renderFolder(item, depth, container, [...path, item.name || "Folder"], query);
     } else if (item.request) {
+      if (query && !requestMatches(item, query)) continue;
       const method = (item.request.method || "GET").toUpperCase();
       const rowWrap = document.createElement("div");
       rowWrap.className = "tree-row" + (state.selected === item ? " active" : "");
@@ -483,9 +554,9 @@ function renderItems(items, depth, container, path) {
   }
 }
 
-function renderFolder(folder, depth, container, path) {
+function renderFolder(folder, depth, container, path, query = "") {
   const key = path.join("/");
-  const collapsed = state.collapsedFolders.has(key);
+  const collapsed = !query && state.collapsedFolders.has(key);
   const children = folder.item || [];
 
   const wrap = document.createElement("div");
@@ -523,6 +594,7 @@ function renderFolder(folder, depth, container, path) {
   });
   head.appendChild(add);
   head.appendChild(buildItemMenu(`folder "${folder.name || "Folder"}"`, [
+    { label: "Folder settings\u2026", run: () => openScopeSettings(folder, `Folder: ${folder.name || "Folder"}`) },
     { label: "Delete folder", danger: true, run: () => deleteFolder(folder) },
   ]));
   wrap.appendChild(head);
@@ -530,7 +602,7 @@ function renderFolder(folder, depth, container, path) {
   if (!collapsed) {
     const kids = document.createElement("div");
     kids.className = "folder-children";
-    renderItems(children, depth + 1, kids, path);
+    renderItems(children, depth + 1, kids, path, query);
     wrap.appendChild(kids);
   }
 
@@ -1081,6 +1153,7 @@ function parseCurl(input) {
   let body = "";
   let user = "";
   const headers = [];
+  const forms = [];
   const valueAfter = (index) => tokens[index + 1] ?? "";
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -1101,7 +1174,20 @@ function parseCurl(input) {
     if (token === "-b" || token === "--cookie") { addHeaderEntry(headers, `Cookie: ${valueAfter(i)}`); i += 1; continue; }
     if (token === "-e" || token === "--referer") { addHeaderEntry(headers, `Referer: ${valueAfter(i)}`); i += 1; continue; }
     if (token === "-F" || token === "--form" || token === "--form-string") {
-      throw new Error("multipart/form-data (-F) is not supported");
+      const value = valueAfter(i);
+      i += 1;
+      const eq = value.indexOf("=");
+      if (eq > 0) {
+        const key = value.slice(0, eq);
+        const rawValue = value.slice(eq + 1);
+        if (token !== "--form-string" && rawValue.startsWith("@")) {
+          const src = rawValue.slice(1);
+          forms.push({ key, type: "file", src, fileName: src.split(/[\\/]/).pop() || "file" });
+        } else {
+          forms.push({ key, type: "text", value: rawValue });
+        }
+      }
+      continue;
     }
     if (token === "-I" || token === "--head") { method = "HEAD"; continue; }
     if (token.startsWith("-")) continue;
@@ -1112,10 +1198,12 @@ function parseCurl(input) {
   if (!url) throw new Error("No URL found in the cURL command");
 
   return {
-    method: (method || (body ? "POST" : "GET")).toUpperCase(),
+    method: (method || (body || forms.length ? "POST" : "GET")).toUpperCase(),
     url,
     headers,
     body,
+    bodyMode: forms.length ? "formdata" : "raw",
+    formdata: forms,
   };
 }
 
@@ -1168,7 +1256,11 @@ function createRequestFromModal() {
     header: (spec.headers || []).filter((header) => header.key),
     url: spec.url,
   };
-  if (spec.body) request.body = { mode: "raw", raw: spec.body };
+  if (spec.bodyMode === "formdata" && spec.formdata?.length) {
+    request.body = { mode: "formdata", formdata: spec.formdata };
+  } else if (spec.body) {
+    request.body = { mode: "raw", raw: spec.body };
+  }
 
   const item = {
     name,
@@ -1204,6 +1296,118 @@ function rawUrl(url) {
   return full;
 }
 
+/* Query params: parsed from the URL and written back to it. */
+function encodeQueryPart(value) {
+  return encodeURIComponent(String(value ?? ""))
+    .replace(/%7B%7B/gi, "{{")
+    .replace(/%7D%7D/gi, "}}");
+}
+
+function decodeQueryPart(value) {
+  const text = String(value ?? "").replace(/\+/g, " ");
+  try { return decodeURIComponent(text); } catch { return text; }
+}
+
+function splitUrlQuery(url) {
+  const text = String(url ?? "");
+  let hash = "";
+  let beforeHash = text;
+  const hashIndex = text.indexOf("#");
+  if (hashIndex >= 0) {
+    hash = text.slice(hashIndex);
+    beforeHash = text.slice(0, hashIndex);
+  }
+  const queryIndex = beforeHash.indexOf("?");
+  if (queryIndex < 0) return { base: beforeHash, query: "", hash };
+  return { base: beforeHash.slice(0, queryIndex), query: beforeHash.slice(queryIndex + 1), hash };
+}
+
+function parseQueryParams(url) {
+  const { query } = splitUrlQuery(url);
+  if (!query) return [];
+  return query.split("&").filter((part) => part !== "").map((part) => {
+    const eq = part.indexOf("=");
+    const key = eq >= 0 ? part.slice(0, eq) : part;
+    const value = eq >= 0 ? part.slice(eq + 1) : "";
+    return { key: decodeQueryPart(key), value: decodeQueryPart(value), disabled: false };
+  });
+}
+
+function buildUrlWithParams(url, params) {
+  const { base, hash } = splitUrlQuery(url);
+  const query = (params || [])
+    .filter((param) => !param.disabled && (param.key || param.value))
+    .map((param) => `${encodeQueryPart(param.key)}=${encodeQueryPart(param.value)}`)
+    .join("&");
+  return `${base}${query ? `?${query}` : ""}${hash}`;
+}
+
+function readRequestParams(item) {
+  const url = item?.request?.url;
+  if (url && typeof url === "object" && Array.isArray(url.query) && url.query.length) {
+    return url.query.map((entry) => ({
+      key: entry?.key ?? "",
+      value: entry?.value ?? "",
+      disabled: Boolean(entry?.disabled),
+    }));
+  }
+  return parseQueryParams(rawUrl(url));
+}
+
+/* Save params back to the URL. Disabled rows are kept in the URL object query. */
+function writeRequestParams(item, params) {
+  const req = item.request = item.request || {};
+  const full = buildUrlWithParams(rawUrl(req.url), params);
+  const query = params.map((param) => {
+    const entry = { key: param.key ?? "", value: param.value ?? "" };
+    if (param.disabled) entry.disabled = true;
+    return entry;
+  });
+  if (req.url && typeof req.url === "object") {
+    req.url.raw = full;
+    req.url.query = query;
+  } else {
+    req.url = { raw: full, query };
+  }
+  return full;
+}
+
+function rawLanguageOf(spec) {
+  const lang = String(spec?.options?.raw?.language || "json").toLowerCase();
+  return RAW_LANGS.has(lang) ? lang : "json";
+}
+
+function bodyModeOf(spec) {
+  if (!spec || !spec.mode || spec.mode === "none") return "none";
+  if (BODY_MODES.has(spec.mode)) return spec.mode;
+  return "none";
+}
+
+function ensureBody(item, mode) {
+  item.request = item.request || {};
+  const body = item.request.body && typeof item.request.body === "object" ? item.request.body : {};
+  body.mode = mode;
+  if (mode === "raw" && typeof body.raw !== "string") body.raw = "";
+  if (mode === "urlencoded" && !Array.isArray(body.urlencoded)) body.urlencoded = [];
+  if (mode === "formdata" && !Array.isArray(body.formdata)) body.formdata = [];
+  if (mode === "file" && (!body.file || typeof body.file !== "object")) body.file = {};
+  if (mode === "raw") {
+    body.options = body.options || {};
+    body.options.raw = body.options.raw || {};
+    if (!RAW_LANGS.has(String(body.options.raw.language || "").toLowerCase())) {
+      body.options.raw.language = "json";
+    }
+  }
+  item.request.body = body;
+  return body;
+}
+
+function setRawLanguage(item, lang) {
+  const body = ensureBody(item, "raw");
+  body.options = body.options || {};
+  body.options.raw = { ...(body.options.raw || {}), language: RAW_LANGS.has(lang) ? lang : "json" };
+}
+
 function getScript(item, listen) {
   const event = (item.event || []).find((e) => e.listen === listen);
   if (!event) return "";
@@ -1222,12 +1426,226 @@ function setScript(item, listen, code) {
   event.script.exec = code.split("\n");
 }
 
+const AUTH_TYPES = new Set(["bearer", "basic", "apikey", "oauth2"]);
+const RAW_LANGS = new Set(["json", "text", "xml", "html", "javascript"]);
+const BODY_MODES = new Set(["none", "raw", "urlencoded", "formdata", "file"]);
+
+/* Collection -> folders -> request. Used for auth and script inheritance. */
+function findScopeAncestors(target, items, trail = []) {
+  for (const node of items || []) {
+    if (node === target) return trail;
+    if (Array.isArray(node.item)) {
+      const found = findScopeAncestors(target, node.item, [...trail, node]);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function requestScopeChain(item) {
+  const root = state.activeCollection?.raw;
+  if (!root || !item) return item ? [item] : [];
+  const ancestors = item === root ? [] : findScopeAncestors(item, root.item || [], []);
+  if (!ancestors) return [item];
+  return [root, ...ancestors, item];
+}
+
+/* Nearest auth wins. Request "noauth" turns off collection/folder auth. */
+function effectiveAuth(item) {
+  const own = item?.request?.auth;
+  if (own?.type) {
+    if (AUTH_TYPES.has(own.type)) return own;
+    if (own.type === "noauth" || own.type === "none") return null;
+  }
+  const chain = requestScopeChain(item).filter((scope) => scope && scope !== item);
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const auth = chain[index].auth;
+    if (!auth?.type) continue;
+    if (AUTH_TYPES.has(auth.type)) return auth;
+    if (auth.type === "noauth" || auth.type === "none") return null;
+  }
+  return null;
+}
+
+/* Pre-request: collection -> folder -> request. Tests: request -> folder -> collection. */
+function inheritedScripts(item, listen) {
+  const chain = requestScopeChain(item);
+  const ordered = listen === "prerequest" ? chain : [...chain].reverse();
+  return ordered.map((scope) => getScript(scope, listen)).filter((code) => code.trim());
+}
+
+function fillAuthFields(auth, type, fields, note, onWrite) {
+  const field = (scope, key, label, { secret = false, placeholder = "" } = {}) => `
+    <label class="auth-field">
+      <span class="field-label">${esc(label)}</span>
+      <input data-auth-key="${esc(key)}" type="${secret ? "password" : "text"}"
+        value="${esc(authFieldValue(auth, scope, key))}" placeholder="${esc(placeholder)}"
+        spellcheck="false" autocomplete="off" />
+    </label>`;
+
+  if (type === "bearer") {
+    fields.innerHTML = field("bearer", "token", "Token", { secret: true, placeholder: "{{token}}" });
+    note.textContent = "Sends Authorization: Bearer <token>.";
+  } else if (type === "basic") {
+    fields.innerHTML = field("basic", "username", "Username") +
+      field("basic", "password", "Password", { secret: true });
+    note.textContent = "Sends Authorization: Basic <username:password>.";
+  } else if (type === "apikey") {
+    fields.innerHTML = field("apikey", "key", "Key", { placeholder: "X-API-Key" }) +
+      field("apikey", "value", "Value", { secret: true }) +
+      `<label class="auth-field">
+        <span class="field-label">Add to</span>
+        <select data-auth-key="in">
+          <option value="header">Header</option>
+          <option value="query">Query params</option>
+        </select>
+      </label>`;
+    const select = fields.querySelector("[data-auth-key='in']");
+    if (select) select.value = authFieldValue(auth, "apikey", "in") === "query" ? "query" : "header";
+    note.textContent = "Adds the key to a request header or to the URL query.";
+  } else if (type === "oauth2") {
+    fields.innerHTML = field("oauth2", "accessToken", "Access token", { secret: true, placeholder: "{{token}}" });
+    note.textContent = "Sends Authorization: Bearer <access token>.";
+  } else {
+    fields.innerHTML = '<p class="hint">No auth is added to this request.</p>';
+    note.textContent = "";
+  }
+
+  fields.querySelectorAll("[data-auth-key]").forEach((input) => {
+    const eventName = input.tagName === "SELECT" ? "change" : "input";
+    input.addEventListener(eventName, () => onWrite(input.dataset.authKey, input.value));
+  });
+}
+
+function authFieldValue(auth, scope, key) {
+  const entry = (auth?.[scope] || []).find((field) => field && field.key === key);
+  return entry ? entry.value ?? "" : "";
+}
+
+function setAuthFieldValue(auth, scope, key, value) {
+  if (!Array.isArray(auth[scope])) auth[scope] = [];
+  const entry = auth[scope].find((field) => field && field.key === key);
+  if (entry) entry.value = value;
+  else auth[scope].push({ key, value });
+}
+
+/* Show the auth fields for the open request. Values use the Postman auth shape. */
+function renderAuthEditor(item) {
+  const auth = item?.request?.auth;
+  let type = "inherit";
+  if (auth?.type === "noauth" || auth?.type === "none") type = "none";
+  else if (AUTH_TYPES.has(auth?.type)) type = auth.type;
+  $("#authType").value = type;
+  const fields = $("#authFields");
+  const note = $("#authNote");
+
+  if (!item) {
+    fields.innerHTML = '<p class="hint">Open a request to edit its auth.</p>';
+    note.textContent = "";
+    return;
+  }
+  if (type === "inherit") {
+    const inherited = effectiveAuth(item);
+    fields.innerHTML = inherited
+      ? `<p class="hint">Uses <b>${esc(inherited.type)}</b> auth from a collection or folder. Pick a type here to override it.</p>`
+      : '<p class="hint">No auth. Auth from the collection or folder applies when one is set.</p>';
+    note.textContent = inherited ? "Inherited auth" : "";
+    return;
+  }
+  if (type === "none") {
+    fields.innerHTML = '<p class="hint">This request turns auth off, even if a collection or folder sets auth.</p>';
+    note.textContent = "No auth is added to this request.";
+    return;
+  }
+  item.request = item.request || {};
+  const own = item.request.auth = item.request.auth || { type };
+  own.type = type;
+  fillAuthFields(own, type, fields, note, writeAuthField);
+}
+
+function writeAuthField(key, value) {
+  const item = state.selected;
+  const type = $("#authType").value;
+  if (!item || !AUTH_TYPES.has(type)) return;
+  item.request = item.request || {};
+  const auth = item.request.auth = item.request.auth || {};
+  auth.type = type;
+  setAuthFieldValue(auth, type, key, value);
+  markDirty();
+}
+
+/* Collection and folder auth/script settings. */
+function openScopeSettings(target, title) {
+  if (!target) return;
+  state.scopeTarget = target;
+  state.scopeDraft = {
+    auth: JSON.parse(JSON.stringify(target.auth || {})),
+    event: JSON.parse(JSON.stringify(target.event || [])),
+  };
+  $("#scopeTitle").textContent = title || "Settings";
+  const type = AUTH_TYPES.has(state.scopeDraft.auth?.type) ? state.scopeDraft.auth.type : "none";
+  $("#scopeAuthType").value = type;
+  renderScopeAuthFields();
+  $("#scopePre").value = getScript(state.scopeDraft, "prerequest");
+  $("#scopeTests").value = getScript(state.scopeDraft, "test");
+  showModal("scopeModal");
+}
+
+function renderScopeAuthFields() {
+  const draft = state.scopeDraft;
+  if (!draft) return;
+  const type = $("#scopeAuthType").value;
+  const fields = $("#scopeAuthFields");
+  const note = $("#scopeAuthNote");
+  if (type === "none") {
+    fields.innerHTML = "<p class=\"hint\">No auth is set at this level. A folder without auth still uses collection auth.<\/p>";
+    note.textContent = draft.auth?.type === "noauth" ? "Explicitly no auth" : "No auth set";
+    return;
+  }
+  draft.auth = draft.auth && AUTH_TYPES.has(draft.auth.type) ? draft.auth : { type };
+  draft.auth.type = type;
+  if (!Array.isArray(draft.auth[type])) draft.auth[type] = [];
+  fillAuthFields(draft.auth, type, fields, note, (key, value) => {
+    setAuthFieldValue(draft.auth, type, key, value);
+  });
+}
+
+function saveScopeSettings() {
+  const target = state.scopeTarget;
+  const draft = state.scopeDraft;
+  if (!target || !draft) return;
+  const type = $("#scopeAuthType").value;
+  const hadAuth = Boolean(target.auth && target.auth.type);
+  if (type === "none") {
+    if (hadAuth) draft.auth = { type: "noauth" };
+    else draft.auth = null;
+  } else if (draft.auth?.type !== type) {
+    draft.auth = { type };
+  }
+  if (draft.auth && (draft.auth.type || Object.keys(draft.auth).length)) target.auth = draft.auth;
+  else delete target.auth;
+  setScript(draft, "prerequest", $("#scopePre").value);
+  setScript(draft, "test", $("#scopeTests").value);
+  target.event = draft.event;
+  state.scopeTarget = null;
+  state.scopeDraft = null;
+  hideModal("scopeModal");
+  markDirty();
+  if (state.selected) {
+    renderAuthEditor(state.selected);
+    renderCurl();
+  }
+  toast("Settings saved");
+}
+
 function loadRequestIntoEditor(item) {
   const req = item.request || {};
   $("#methodSelect").value = (req.method || "GET").toUpperCase();
   $("#urlInput").value = rawUrl(req.url);
   renderHeaderRows(req.header || []);
-  $("#bodyInput").value = req.body?.mode === "raw" ? req.body.raw || "" : "";
+  renderParamsRows();
+  renderAuthEditor(item);
+  renderBodyEditor(req.body);
   $("#testsInput").value = getScript(item, "test");
   $("#preInput").value = getScript(item, "prerequest");
   syncBodyHighlight();
@@ -1241,7 +1659,9 @@ function clearEditor() {
   $("#methodSelect").value = "GET";
   $("#urlInput").value = "";
   $("#headerRows").innerHTML = "";
-  $("#bodyInput").value = "";
+  $("#paramsRows").innerHTML = "";
+  renderAuthEditor(null);
+  renderBodyEditor(null);
   $("#testsInput").value = "";
   $("#preInput").value = "";
   $("#responseBody").textContent = "";
@@ -1257,6 +1677,214 @@ function clearEditor() {
   syncTestsHighlight();
   syncPreHighlight();
   renderCurl();
+}
+
+/* ---------------- Query params tab ---------------- */
+function renderParamsRows() {
+  const wrap = $("#paramsRows");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  if (!state.selected) return;
+  for (const param of readRequestParams(state.selected)) addParamRow(param.key, param.value, param.disabled);
+}
+
+function addParamRow(key = "", value = "", disabled = false) {
+  const wrap = $("#paramsRows");
+  if (!wrap) return;
+  const row = document.createElement("div");
+  row.className = "header-row param-row";
+  row.innerHTML =
+    '<input type="checkbox" class="h-check" title="Send this param" />' +
+    '<input class="h-key" placeholder="Key" spellcheck="false" />' +
+    '<input class="h-value" placeholder="Value" spellcheck="false" />' +
+    '<button class="remove" title="Remove param" type="button">&#10005;</button>';
+  row.querySelector(".h-check").checked = !disabled;
+  row.querySelector(".h-key").value = key;
+  row.querySelector(".h-value").value = value;
+  row.querySelector(".h-check").addEventListener("change", syncParamsFromRows);
+  row.querySelector(".remove").addEventListener("click", () => {
+    row.remove();
+    syncParamsFromRows();
+  });
+  row.querySelectorAll("input:not(.h-check)").forEach((input) => input.addEventListener("input", syncParamsFromRows));
+  wrap.appendChild(row);
+}
+
+function syncParamsFromRows() {
+  if (!state.selected) return;
+  const params = $$("#paramsRows .param-row").map((row) => ({
+    key: row.querySelector(".h-key").value,
+    value: row.querySelector(".h-value").value,
+    disabled: !row.querySelector(".h-check").checked,
+  }));
+  const full = writeRequestParams(state.selected, params);
+  const input = $("#urlInput");
+  if (input && input.value !== full) input.value = full;
+  syncUrlHighlight();
+  markDirty();
+}
+
+/* ---------------- Body editor ---------------- */
+function updateBodyEditorVisibility() {
+  const mode = $("#bodyType")?.value || "none";
+  const showRaw = mode === "raw";
+  const rawWrap = $("#bodyRawWrap");
+  if (rawWrap) rawWrap.hidden = !showRaw;
+  const langWrap = $("#bodyRawLangWrap");
+  if (langWrap) langWrap.hidden = !showRaw;
+  const formatBtn = $("#formatBodyBtn");
+  if (formatBtn) formatBtn.hidden = !showRaw;
+  const wraps = { urlencoded: "#bodyUrlencodedWrap", formdata: "#bodyFormdataWrap", file: "#bodyFileWrap", none: "#bodyNoneWrap" };
+  for (const [key, selector] of Object.entries(wraps)) {
+    const el = $(selector);
+    if (el) el.hidden = mode !== key;
+  }
+}
+
+function renderBodyEditor(spec) {
+  if (!$("#bodyType")) return;
+  const mode = bodyModeOf(spec);
+  $("#bodyType").value = mode;
+  $("#bodyRawLang").value = rawLanguageOf(spec);
+  $("#bodyInput").value = mode === "raw" ? spec?.raw || "" : "";
+  renderBodyFieldRows("urlencoded", mode === "urlencoded" ? spec?.urlencoded || [] : []);
+  renderBodyFieldRows("formdata", mode === "formdata" ? spec?.formdata || [] : []);
+  renderBinaryFileField(mode === "file" ? spec?.file || {} : {});
+  $("#bodyFormatNote").textContent = mode === "raw" ? "Raw body" : "";
+  updateBodyEditorVisibility();
+  syncBodyHighlight();
+}
+
+function renderBinaryFileField(file) {
+  const note = $("#bodyFileNote");
+  const clear = $("#bodyFileClearBtn");
+  if (!note) return;
+  const name = file?.fileName || file?.src || "";
+  note.textContent = name ? `${name}${file?.data ? "" : " (not saved in this browser)"}` : "No file chosen";
+  if (clear) clear.hidden = !name;
+  const input = $("#bodyFileInput");
+  if (input) input.value = "";
+}
+
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || "");
+      resolve(text.includes(",") ? text.slice(text.indexOf(",") + 1) : text);
+    };
+    reader.onerror = () => reject(reader.error || new Error("File read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderBodyFieldRows(kind, fields) {
+  const wrap = $(kind === "urlencoded" ? "#urlencodedRows" : "#formdataRows");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const field of fields || []) addBodyFieldRow(kind, field);
+}
+
+function addBodyFieldRow(kind, field = {}) {
+  const wrap = $(kind === "urlencoded" ? "#urlencodedRows" : "#formdataRows");
+  if (!wrap) return;
+  const isFormdata = kind === "formdata";
+  const type = field.type === "file" ? "file" : "text";
+  const row = document.createElement("div");
+  row.className = "header-row body-field-row";
+  row.dataset.kind = kind;
+  row._file = {
+    src: field.src || "",
+    fileName: field.fileName || "",
+    contentType: field.contentType || "",
+    data: field.data || "",
+  };
+  const typeSelect = isFormdata
+    ? `<select class="bf-type" title="Field type"><option value="text">Text</option><option value="file">File</option></select>`
+    : "";
+  const fileWrap = isFormdata
+    ? `<span class="bf-file-wrap" hidden><button class="btn small ghost bf-choose" type="button">Choose file</button>` +
+      `<input class="bf-file" type="file" hidden /><span class="bf-file-name"></span></span>`
+    : "";
+  row.innerHTML =
+    '<input type="checkbox" class="bf-check" title="Send this field" />' +
+    '<input class="bf-key" placeholder="Key" spellcheck="false" />' +
+    typeSelect +
+    '<input class="bf-value" placeholder="Value" spellcheck="false" />' +
+    fileWrap +
+    '<button class="remove" title="Remove field" type="button">&#10005;</button>';
+  row.querySelector(".bf-check").checked = !field.disabled;
+  row.querySelector(".bf-key").value = field.key || "";
+  if (isFormdata) {
+    const select = row.querySelector(".bf-type");
+    select.value = type;
+    const valueInput = row.querySelector(".bf-value");
+    const fileBox = row.querySelector(".bf-file-wrap");
+    const fileName = row.querySelector(".bf-file-name");
+    const fileInput = row.querySelector(".bf-file");
+    const applyTypeView = () => {
+      const isFile = select.value === "file";
+      valueInput.hidden = isFile;
+      fileBox.hidden = !isFile;
+      const name = row._file.fileName || row._file.src || "";
+      fileName.textContent = name || "No file chosen";
+    };
+    valueInput.value = field.value ?? "";
+    if (type === "file") fileInput.dataset.loaded = "1";
+    applyTypeView();
+    select.addEventListener("change", () => {
+      applyTypeView();
+      syncBodyFields(kind);
+    });
+    row.querySelector(".bf-choose").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      const picked = fileInput.files?.[0];
+      if (!picked) return;
+      try {
+        const data = await readFileBase64(picked);
+        row._file = { src: picked.name, fileName: picked.name, contentType: picked.type || "", data };
+        fileName.textContent = picked.name;
+        syncBodyFields(kind);
+      } catch (err) {
+        toast(err.message || "File read failed", true);
+      }
+    });
+  } else {
+    row.querySelector(".bf-value").value = field.value ?? "";
+  }
+  row.querySelector(".bf-check").addEventListener("change", () => syncBodyFields(kind));
+  row.querySelectorAll(".bf-key, .bf-value").forEach((input) => input.addEventListener("input", () => syncBodyFields(kind)));
+  row.querySelector(".remove").addEventListener("click", () => {
+    row.remove();
+    syncBodyFields(kind);
+  });
+  wrap.appendChild(row);
+}
+
+function collectBodyFieldRows(kind) {
+  const selector = kind === "urlencoded" ? "#urlencodedRows .body-field-row" : "#formdataRows .body-field-row";
+  return $$(selector).map((row) => {
+    const key = row.querySelector(".bf-key").value;
+    const out = { key, type: kind === "formdata" ? row.querySelector(".bf-type").value : "text" };
+    if (!row.querySelector(".bf-check").checked) out.disabled = true;
+    if (kind === "formdata" && out.type === "file") {
+      const f = row._file || {};
+      if (f.src) out.src = f.src;
+      if (f.fileName) out.fileName = f.fileName;
+      if (f.contentType) out.contentType = f.contentType;
+      if (f.data) out.data = f.data;
+    } else {
+      out.value = row.querySelector(".bf-value").value;
+    }
+    return out;
+  });
+}
+
+function syncBodyFields(kind) {
+  if (!state.selected) return;
+  const body = ensureBody(state.selected, kind);
+  body[kind] = collectBodyFieldRows(kind);
+  markDirty();
 }
 
 /* One number per line, joined with a newline: "1\n2\n3". */
@@ -1311,9 +1939,8 @@ function syncPreHighlight() { syncScriptHighlight("#preInput", "#preHighlight", 
 
 function writeBodyValue(value) {
   if (!state.selected) return;
-  state.selected.request.body = state.selected.request.body || { mode: "raw" };
-  state.selected.request.body.mode = "raw";
-  state.selected.request.body.raw = value;
+  const body = ensureBody(state.selected, "raw");
+  body.raw = value;
   markDirty();
 }
 
@@ -1390,12 +2017,36 @@ function syncHeaders() {
   markDirty();
 }
 
+function cancelPendingSave() {
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  state.pendingSaveCol = null;
+}
+
 function markDirty() {
   renderCurl();
-  clearTimeout(state.saveTimer);
+  cancelPendingSave();
   const col = state.activeCollection;
   if (!col) return;
-  state.saveTimer = setTimeout(() => saveCollection(col), 700);
+  state.pendingSaveCol = col;
+  state.saveTimer = setTimeout(() => {
+    cancelPendingSave();
+    saveCollection(col);
+  }, 700);
+}
+
+/* Send a pending auto-save when the page closes or reloads. keepalive lets
+   the request finish after the page is gone. */
+function flushPendingSave() {
+  const col = state.pendingSaveCol;
+  if (!state.saveTimer || !col) return;
+  cancelPendingSave();
+  fetch(`/api/collections/${col.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ collection: col.raw }),
+    keepalive: true,
+  }).catch(() => {});
 }
 
 async function saveCollection(col = state.activeCollection) {
@@ -1417,7 +2068,7 @@ async function saveCurrentRequest() {
     toast("Open a request first", true);
     return;
   }
-  clearTimeout(state.saveTimer);
+  cancelPendingSave();
   const name = state.selected.name || "Request";
   const ok = await saveCollection(state.activeCollection);
   if (ok) toast(`Saved "${name}"`);
@@ -1458,6 +2109,102 @@ function applyAuth(auth, headers, vars, url) {
   return url;
 }
 
+function resolveHeaders(entries, vars) {
+  const headers = {};
+  if (Array.isArray(entries)) {
+    for (const header of entries) {
+      if (!header || header.disabled) continue;
+      const key = String(header.key ?? "").trim();
+      if (!key) continue;
+      const value = resolveVars(String(header.value ?? ""), vars)
+        .replace(/\s*[\r\n]+\s*/g, " ")
+        .trim();
+      headers[key] = value;
+    }
+  } else if (entries && typeof entries === "object") {
+    for (const [rawKey, rawValue] of Object.entries(entries)) {
+      const key = String(rawKey ?? "").trim();
+      if (!key) continue;
+      headers[key] = resolveVars(String(rawValue ?? ""), vars).replace(/\s*[\r\n]+\s*/g, " ").trim();
+    }
+  }
+  return headers;
+}
+
+function hasHeader(headers, name) {
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some((key) => key.toLowerCase() === lower);
+}
+
+function removeHeader(headers, name) {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) delete headers[key];
+  }
+}
+
+function resolveRequestBody(spec, vars) {
+  const mode = bodyModeOf(spec);
+  if (mode === "raw") {
+    const body = resolveVars(spec.raw || "", vars);
+    return { body, bodyMode: "raw", formData: null, file: null, previewBody: body };
+  }
+  if (mode === "urlencoded") {
+    const parts = (spec.urlencoded || [])
+      .filter((field) => field && !field.disabled && field.key)
+      .map((field) =>
+        `${encodeQueryPart(resolveVars(String(field.key), vars))}=${encodeQueryPart(resolveVars(String(field.value ?? ""), vars))}`);
+    const body = parts.join("&");
+    return { body, bodyMode: "urlencoded", formData: null, file: null, previewBody: body };
+  }
+  if (mode === "formdata") {
+    const formData = (spec.formdata || [])
+      .filter((field) => field && !field.disabled && field.key)
+      .map((field) => {
+        const key = resolveVars(String(field.key), vars);
+        if (field.type === "file") {
+          const rawName = field.fileName || field.src || "file";
+          return {
+            key,
+            type: "file",
+            fileName: String(rawName).split(/[\\/]/).pop() || "file",
+            contentType: field.contentType || "application/octet-stream",
+            data: field.data || "",
+          };
+        }
+        return { key, type: "text", value: resolveVars(String(field.value ?? ""), vars) };
+      });
+    const previewBody = formData
+      .map((field) => field.type === "file" ? `${field.key}=@${field.fileName}` : `${field.key}=${field.value}`)
+      .join("\n");
+    return { body: null, bodyMode: "formdata", formData, file: null, previewBody };
+  }
+  if (mode === "file") {
+    const specFile = spec.file || {};
+    const rawName = specFile.fileName || specFile.src || "file";
+    const fileName = String(rawName).split(/[\\/]/).pop() || "file";
+    const file = {
+      fileName,
+      contentType: specFile.contentType || "application/octet-stream",
+      data: specFile.data || "",
+    };
+    return { body: null, bodyMode: "file", formData: null, file, previewBody: `@${fileName}` };
+  }
+  return { body: null, bodyMode: "none", formData: null, file: null, previewBody: "" };
+}
+
+function finalizeRequest(method, url, headers, parts) {
+  if (parts.bodyMode === "urlencoded" && !hasHeader(headers, "Content-Type")) {
+    headers["Content-Type"] = "application/x-www-form-urlencoded";
+  } else if (parts.bodyMode === "formdata") {
+    // requests sets the multipart boundary itself.
+    removeHeader(headers, "Content-Type");
+  } else if (parts.bodyMode === "file" && !hasHeader(headers, "Content-Type")) {
+    headers["Content-Type"] = parts.file?.contentType || "application/octet-stream";
+  }
+  return { method, url, headers, ...parts };
+}
+
 function buildRequest(item, vars) {
   const req = item.request || {};
   const requestUrl = req.url;
@@ -1472,32 +2219,45 @@ function buildRequest(item, vars) {
   }
   url = resolveVars(url, vars);
 
-  const headers = {};
-  for (const header of req.header || []) {
-    if (!header || header.disabled) continue;
-    const key = String(header.key ?? "").trim();
-    if (!key) continue;
-    const value = resolveVars(String(header.value ?? ""), vars)
-      .replace(/\s*[\r\n]+\s*/g, " ")
-      .trim();
-    headers[key] = value;
+  const headers = resolveHeaders(req.header, vars);
+  url = applyAuth(effectiveAuth(item), headers, vars, url);
+  const parts = resolveRequestBody(req.body, vars);
+  return finalizeRequest((req.method || "GET").toUpperCase(), url, headers, parts);
+}
+
+/* Build a request from a pm.sendRequest spec (string URL or object). */
+function buildAdHocRequest(spec, vars, defaultAuth) {
+  if (typeof spec === "string") {
+    const headers = {};
+    const url = applyAuth(defaultAuth, headers, vars, resolveVars(spec, vars));
+    return finalizeRequest("GET", url, headers, resolveRequestBody(null, vars));
   }
-
-  url = applyAuth(req.auth, headers, vars, url);
-
-  let body = null;
-  const spec = req.body;
-  if (spec?.mode === "raw" && spec.raw) {
-    body = resolveVars(spec.raw, vars);
-  } else if (spec?.mode === "urlencoded") {
-    const parts = (spec.urlencoded || [])
-      .filter((field) => !field.disabled && field.key)
-      .map((field) =>
-        `${encodeURIComponent(field.key)}=${encodeURIComponent(resolveVars(String(field.value ?? ""), vars))}`);
-    if (parts.length) body = parts.join("&");
+  const req = spec && typeof spec === "object" && spec.request ? spec.request : (spec || {});
+  const method = String(req.method || "GET").toUpperCase();
+  let url = "";
+  const specUrl = req.url;
+  if (typeof specUrl === "string") {
+    url = resolveVars(specUrl, vars);
+  } else if (specUrl && typeof specUrl === "object") {
+    url = rawUrl(specUrl);
+    for (const variable of specUrl.variable || []) {
+      if (!variable.key) continue;
+      url = url.split(`:${variable.key}`).join(resolveVars(String(variable.value ?? ""), vars));
+    }
+    url = resolveVars(url, vars);
+  } else if (specUrl) {
+    url = resolveVars(String(specUrl), vars);
   }
-
-  return { method: (req.method || "GET").toUpperCase(), url, headers, body };
+  const headers = resolveHeaders(req.header ?? req.headers, vars);
+  const auth = req.auth?.type ? req.auth : defaultAuth;
+  url = applyAuth(auth, headers, vars, url);
+  let specBody = req.body;
+  if (typeof specBody === "string") specBody = { mode: "raw", raw: specBody };
+  else if (specBody && typeof specBody === "object" && !specBody.mode) {
+    specBody = typeof specBody.raw === "string" ? { mode: "raw", raw: specBody.raw } : null;
+  }
+  const parts = resolveRequestBody(specBody, vars);
+  return finalizeRequest(method, url, headers, parts);
 }
 
 function shellQuote(value) {
@@ -1510,7 +2270,15 @@ function buildCurl(item) {
   for (const [key, value] of Object.entries(req.headers)) {
     lines.push(`  --header ${shellQuote(`${key}: ${value}`)}`);
   }
-  if (req.body) lines.push(`  --data-raw ${shellQuote(req.body)}`);
+  if (req.bodyMode === "raw" || req.bodyMode === "urlencoded") {
+    if (req.body) lines.push(`  --data-raw ${shellQuote(req.body)}`);
+  } else if (req.bodyMode === "formdata") {
+    for (const field of req.formData || []) {
+      lines.push(`  --form ${shellQuote(field.type === "file" ? `${field.key}=@${field.fileName}` : `${field.key}=${field.value}`)}`);
+    }
+  } else if (req.bodyMode === "file") {
+    lines.push(`  --data-binary ${shellQuote(`@${req.file?.fileName || "file"}`)}`);
+  }
   return lines.join(" \\\n");
 }
 
@@ -1719,7 +2487,7 @@ function makeResponse(response) {
   };
 }
 
-function createPm({ response, request, vars, runtimeVars, results }) {
+function createPm({ response, request, vars, runtimeVars, results, pending = [], item = null }) {
   const environment = {
     get: (key) => vars[key],
     has: (key) => key in vars,
@@ -1761,15 +2529,46 @@ function createPm({ response, request, vars, runtimeVars, results }) {
       }
       return undefined;
     },
-    sendRequest() {
-      throw new Error("pm.sendRequest is not supported in this build");
+    sendRequest(spec, callback) {
+      const run = (async () => {
+        const fallbackAuth = item ? effectiveAuth(item) : null;
+        const built = buildAdHocRequest(spec, vars, fallbackAuth);
+        if (!/^https?:\/\//i.test(built.url)) {
+          throw new Error("pm.sendRequest URL must start with http:// or https://");
+        }
+        const raw = await api("/api/execute", {
+          method: "POST",
+          body: JSON.stringify({
+            method: built.method,
+            url: built.url,
+            headers: built.headers,
+            body: built.body,
+            bodyMode: built.bodyMode,
+            formData: built.formData,
+            file: built.file,
+          }),
+        });
+        return makeResponse(raw);
+      })();
+      const wrapped = run.then(
+        (pmResponse) => {
+          if (typeof callback === "function") callback(null, pmResponse);
+          return pmResponse;
+        },
+        (err) => {
+          if (typeof callback === "function") { callback(err, null); return null; }
+          throw err;
+        },
+      );
+      pending.push(wrapped);
+      return wrapped;
     },
   };
 }
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-async function runScript(code, pm, logs) {
+async function runScript(code, pm, logs, pending = []) {
   if (!code || !code.trim()) return;
   const consoleShim = {
     log: (...args) => logs.push(args.map((value) => formatValue(value)).join(" ")),
@@ -1779,21 +2578,26 @@ async function runScript(code, pm, logs) {
   };
   const fn = new AsyncFunction("pm", "console", code);
   await fn(pm, consoleShim);
+  while (pending.length) {
+    const batch = pending.splice(0, pending.length);
+    await Promise.all(batch);
+  }
 }
 
 /* ------------------------------------------------------------------ */
 /* Execution                                                          */
 /* ------------------------------------------------------------------ */
-async function executeNode(node) {
-  const vars = collectVars();
+async function executeNode(node, rowVars = null) {
+  const vars = collectVars(rowVars);
   const logs = [];
   const tests = [];
   const item = node.item;
 
-  // 1. Pre-request script
-  const preCode = getScript(item, "prerequest");
+  // 1. Pre-request scripts: collection -> folders -> request
+  const preCode = inheritedScripts(item, "prerequest").join("\n\n");
   if (preCode.trim()) {
     const descriptor = buildRequest(item, vars);
+    const pending = [];
     try {
       await runScript(preCode, createPm({
         response: null,
@@ -1801,7 +2605,9 @@ async function executeNode(node) {
         vars,
         runtimeVars: state.runtimeVars,
         results: tests,
-      }), logs);
+        pending,
+        item,
+      }), logs, pending);
     } catch (err) {
       tests.push({ name: "pre-request script", passed: false, error: err.message || String(err) });
     }
@@ -1819,15 +2625,19 @@ async function executeNode(node) {
         url: request.url,
         headers: request.headers,
         body: request.body,
+        bodyMode: request.bodyMode,
+        formData: request.formData,
+        file: request.file,
       }),
     });
   } catch (err) {
     error = err.message;
   }
 
-  // 3. Test script
-  const testCode = getScript(item, "test");
+  // 3. Test scripts: request -> folders -> collection
+  const testCode = inheritedScripts(item, "test").join("\n\n");
   if (response && testCode.trim()) {
+    const pending = [];
     try {
       await runScript(testCode, createPm({
         response,
@@ -1835,13 +2645,15 @@ async function executeNode(node) {
         vars,
         runtimeVars: state.runtimeVars,
         results: tests,
-      }), logs);
+        pending,
+        item,
+      }), logs, pending);
     } catch (err) {
       tests.push({ name: "test script", passed: false, error: err.message || String(err) });
     }
   }
 
-  return {
+  const result = {
     name: node.name,
     path: node.path,
     method: request.method,
@@ -1850,7 +2662,8 @@ async function executeNode(node) {
       method: request.method,
       url: request.url,
       headers: request.headers,
-      body: request.body,
+      body: request.previewBody || "",
+      bodyMode: request.bodyMode,
     },
     status: response ? response.status : null,
     statusText: response ? response.statusText : "",
@@ -1862,6 +2675,7 @@ async function executeNode(node) {
     tests,
     logs,
   };
+  return result;
 }
 
 async function sendCurrent() {
@@ -1874,8 +2688,10 @@ async function sendCurrent() {
   button.textContent = "Sending…";
   state.runtimeVars = {};
   try {
-    const result = await executeNode({ item: state.selected, name: state.selected.name });
+    const node = { item: state.selected, name: state.selected.name };
+    const result = await executeNode(node);
     renderResult(result);
+    await recordHistory(node, result);
   } finally {
     button.disabled = false;
     button.textContent = "Send";
@@ -1883,42 +2699,284 @@ async function sendCurrent() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Request history                                                    */
+/* ------------------------------------------------------------------ */
+async function loadHistory() {
+  try {
+    const items = await api("/api/history");
+    state.history = Array.isArray(items) ? items : [];
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function requestPathFor(node, result) {
+  if (node.path?.length) return node.path;
+  const found = flattenRequests(state.activeCollection?.raw?.item || []).find((entry) => entry.item === node.item);
+  return found ? found.path : [result.name || node.name || "Request"];
+}
+
+/* Save one sent request to the server history (best effort). */
+async function recordHistory(node, result) {
+  const col = state.activeCollection;
+  const entry = {
+    at: Date.now(),
+    name: result.name || node.name || "Request",
+    collectionId: col?.id || "",
+    collectionName: col?.name || "",
+    path: requestPathFor(node, result),
+    method: result.method,
+    url: result.url,
+    status: result.status,
+    statusText: result.statusText || "",
+    timeMs: result.timeMs || 0,
+    error: result.error || "",
+    headers: result.request?.headers || {},
+    body: result.request?.body || "",
+  };
+  try {
+    const saved = await api("/api/history", { method: "POST", body: JSON.stringify(entry) });
+    state.history = [saved, ...state.history].slice(0, HISTORY_LIMIT);
+  } catch { /* history is a convenience; a failed save must not break a request */ }
+}
+
+async function openHistory() {
+  await loadHistory();
+  renderHistory();
+  showModal("historyModal");
+}
+
+function formatHistoryTime(at) {
+  return new Date(at).toLocaleString();
+}
+
+function renderHistory() {
+  const list = $("#historyList");
+  if (!list) return;
+  const clearBtn = $("#clearHistoryBtn");
+  if (clearBtn) clearBtn.disabled = !state.history.length;
+  if (!state.history.length) {
+    list.innerHTML = '<p class="empty">No requests sent yet.</p>';
+    return;
+  }
+  list.innerHTML = state.history.map((entry, index) => {
+    const ok = !entry.error && entry.status !== null && entry.status !== undefined;
+    const status = ok ? entry.status : "Error";
+    const sub = [entry.name, entry.collectionName].filter(Boolean).join(" · ");
+    const when = formatHistoryTime(entry.at);
+    return `<button class="history-row" type="button" data-index="${index}">
+      <span class="method m-${esc(entry.method)}">${esc(entry.method)}</span>
+      <span class="history-main">
+        <span class="history-url">${esc(entry.url)}</span>
+        <span class="history-sub">${esc(sub)}</span>
+      </span>
+      <span class="history-status ${ok && entry.status < 400 ? "ok" : "bad"}">${esc(status)}</span>
+      <span class="history-time">${entry.timeMs} ms</span>
+      <span class="history-when">${esc(when)}</span>
+    </button>`;
+  }).join("");
+  list.querySelectorAll(".history-row").forEach((row) => {
+    row.addEventListener("click", () => openHistoryEntry(state.history[Number(row.dataset.index)]));
+  });
+}
+
+/* Open the original request, or copy it into the active collection. */
+async function openHistoryEntry(entry) {
+  if (!entry) return;
+  if (entry.collectionId && entry.path?.length) {
+    try {
+      const raw = await collectionRaw(entry.collectionId);
+      const wanted = entry.path.join("/");
+      const node = flattenRequests(raw.item || []).find((item) => item.path.join("/") === wanted);
+      if (node) {
+        await selectCollection(entry.collectionId);
+        await openTab(node.item);
+        hideModal("historyModal");
+        return;
+      }
+    } catch { /* collection is gone; copy the request below */ }
+  }
+  if (!state.activeCollection) {
+    toast("Pick a collection first to reopen this request", true);
+    return;
+  }
+  const item = {
+    name: entry.name || "Request",
+    request: {
+      method: entry.method || "GET",
+      header: Object.entries(entry.headers || {}).map(([key, value]) => ({ key, value })),
+      body: { mode: "raw", raw: entry.body || "" },
+      url: { raw: entry.url || "" },
+    },
+  };
+  if (!Array.isArray(state.activeCollection.raw.item)) state.activeCollection.raw.item = [];
+  state.activeCollection.raw.item.push(item);
+  cancelPendingSave();
+  await saveCollection(state.activeCollection);
+  setRequestFilter("");
+  renderTree();
+  await openTab(item);
+  hideModal("historyModal");
+  toast(`Opened "${item.name}" from history`);
+}
+
+async function clearHistory() {
+  if (!state.history.length) return;
+  if (!window.confirm("Clear all request history?")) return;
+  try {
+    await api("/api/history", { method: "DELETE" });
+    state.history = [];
+    renderHistory();
+    toast("History cleared");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Run collection window: pick requests, then run with live progress   */
 /* ------------------------------------------------------------------ */
-function runnerSelection() {
-  return (state.runnerNodes || []).filter((_, index) => state.runnerSelected.has(index));
+function runnerSelectedIndexes() {
+  return (state.runnerNodes || []).map((_, index) => index).filter((index) => state.runnerSelected.has(index));
 }
 
 function runnerClock(date) {
   return `${date.toLocaleTimeString([], { hour12: false })}.${String(date.getMilliseconds()).padStart(3, "0")}`;
 }
 
+const RUNNER_REPEAT_MAX = 100;
+
+function runnerDataset() {
+  return state.datasets.find((dataset) => dataset.id === state.runnerDatasetId) || null;
+}
+
+function runnerRepeatFor(index) {
+  const times = Number(state.runnerRepeats.get(index));
+  return Number.isFinite(times) ? Math.min(RUNNER_REPEAT_MAX, Math.max(1, Math.round(times))) : 1;
+}
+
+/* Dataset for one request: none, the shared dataset, or the request's own pick. */
+function runnerDatasetForNode(index) {
+  if (state.runnerDatasetMode === "same") return runnerDataset();
+  if (state.runnerDatasetMode === "each") {
+    const id = state.runnerItemDatasets.get(index) || "";
+    return state.datasets.find((dataset) => dataset.id === id) || null;
+  }
+  return null;
+}
+
+function rowVarsFrom(dataset, row) {
+  const vars = {};
+  const keys = dataset.fields?.length ? dataset.fields : Object.keys(row || {});
+  for (const key of keys) {
+    if (key) vars[key] = String(row?.[key] ?? "");
+  }
+  return vars;
+}
+
+/* Cases for the picked requests: repeat count, then dataset rows (if any).
+   Without a dataset a repeat makes one case; with a dataset each repeat runs all rows. */
+function runnerCases() {
+  const cases = [];
+  for (const nodeIndex of runnerSelectedIndexes()) {
+    const node = state.runnerNodes[nodeIndex];
+    const repeat = runnerRepeatFor(nodeIndex);
+    const dataset = runnerDatasetForNode(nodeIndex);
+    for (let r = 1; r <= repeat; r += 1) {
+      const repeatNumber = repeat > 1 ? r : null;
+      if (dataset) {
+        (dataset.rows || []).forEach((row, rowIndex) => {
+          cases.push({
+            node,
+            repeatNumber,
+            rowNumber: rowIndex + 1,
+            rowVars: { ...rowVarsFrom(dataset, row) },
+          });
+        });
+      } else {
+        cases.push({ node, repeatNumber, rowNumber: null, rowVars: null });
+      }
+    }
+  }
+  return cases;
+}
+
+function runnerCaseCount() {
+  return runnerSelectedIndexes().reduce((sum, index) => {
+    const dataset = runnerDatasetForNode(index);
+    const rowCount = dataset ? (dataset.rows || []).length : 1;
+    return sum + runnerRepeatFor(index) * rowCount;
+  }, 0);
+}
+
+function datasetOptionsHtml(selectedId) {
+  let html = '<option value="">No dataset</option>';
+  for (const dataset of state.datasets) {
+    html += `<option value="${esc(dataset.id)}"${dataset.id === selectedId ? " selected" : ""}>` +
+      `${esc(dataset.name)} (${dataset.rows?.length ?? 0} rows)</option>`;
+  }
+  return html;
+}
+
+function populateRunnerDatasets() {
+  const select = $("#runnerDataset");
+  if (select) {
+    if (!state.datasets.some((dataset) => dataset.id === state.runnerDatasetId)) state.runnerDatasetId = "";
+    select.innerHTML = datasetOptionsHtml(state.runnerDatasetId);
+    select.value = state.runnerDatasetId;
+  }
+  const modeSelect = $("#runnerDatasetMode");
+  if (modeSelect) modeSelect.value = state.runnerDatasetMode;
+  const wrap = $("#runnerDatasetWrap");
+  if (wrap) wrap.hidden = state.runnerDatasetMode !== "same";
+}
+
 function updateRunnerFooter() {
   const total = state.runnerNodes.length;
   const picked = state.runnerSelected.size;
+  const caseCount = runnerCaseCount();
+  const expanded = runnerSelectedIndexes().some(
+    (index) => runnerRepeatFor(index) > 1 || runnerDatasetForNode(index),
+  );
   const countLabel = $("#runnerCount");
-  if (countLabel) countLabel.textContent = `${picked} of ${total} selected`;
+  if (countLabel) {
+    countLabel.textContent = `${picked} of ${total} selected` +
+      (expanded ? ` · ${caseCount} case${caseCount === 1 ? "" : "s"}` : "");
+  }
   const allBtn = $("#runnerSelectAllBtn");
   if (allBtn) allBtn.textContent = total > 0 && picked === total ? "Clear all" : "Select all";
   const runBtn = $("#runnerRunBtn");
   if (runBtn && !state.runnerRunning && !state.runnerDone) {
-    runBtn.disabled = picked === 0;
-    runBtn.textContent = picked ? `Run ${picked} request${picked === 1 ? "" : "s"}` : "Run";
+    runBtn.disabled = caseCount === 0;
+    const unit = expanded ? "case" : "request";
+    runBtn.textContent = caseCount ? `Run ${caseCount} ${unit}${caseCount === 1 ? "" : "s"}` : "Run";
   }
 }
 
 function renderRunnerList() {
   const list = $("#runnerList");
   if (!list) return;
+  const each = state.runnerDatasetMode === "each";
   list.innerHTML = state.runnerNodes.map((node, index) => {
     const method = String(node.item.request?.method || "GET").toUpperCase();
     const folder = node.path.slice(0, -1).join(" / ");
-    return `<label class="runner-item">
-      <input type="checkbox" class="runner-check" data-index="${index}" ${state.runnerSelected.has(index) ? "checked" : ""} />
-      <span class="m m-${esc(method)}">${esc(method)}</span>
-      <span>${esc(node.name)}</span>
+    const datasetSelect = each
+      ? `<select class="runner-item-dataset" data-index="${index}" title="Dataset for this request">` +
+        `${datasetOptionsHtml(state.runnerItemDatasets.get(index) || "")}</select>`
+      : "";
+    return `<div class="runner-item">
+      <input type="checkbox" class="runner-check" id="runnerCheck${index}" data-index="${index}" ${state.runnerSelected.has(index) ? "checked" : ""} />
+      <label class="runner-name" for="runnerCheck${index}">
+        <span class="m m-${esc(method)}">${esc(method)}</span>
+        <span>${esc(node.name)}</span>
+      </label>
+      <label class="runner-repeat-wrap" title="Times to run this request">
+        <span class="field-label">Times</span>
+        <input class="runner-repeat" type="number" min="1" max="${RUNNER_REPEAT_MAX}" step="1" value="${runnerRepeatFor(index)}" data-index="${index}" />
+      </label>
+      ${datasetSelect}
       <span class="path">${esc(folder)}</span>
-    </label>`;
+    </div>`;
   }).join("");
   list.querySelectorAll(".runner-check").forEach((input) => {
     input.addEventListener("change", () => {
@@ -1928,10 +2986,28 @@ function renderRunnerList() {
       updateRunnerFooter();
     });
   });
+  list.querySelectorAll(".runner-repeat").forEach((input) => {
+    input.addEventListener("change", () => {
+      const index = Number(input.dataset.index);
+      const times = Number(input.value);
+      const clean = Number.isFinite(times) ? Math.min(RUNNER_REPEAT_MAX, Math.max(1, Math.round(times))) : 1;
+      input.value = clean;
+      state.runnerRepeats.set(index, clean);
+      updateRunnerFooter();
+    });
+  });
+  list.querySelectorAll(".runner-item-dataset").forEach((select) => {
+    select.addEventListener("change", () => {
+      const index = Number(select.dataset.index);
+      if (select.value) state.runnerItemDatasets.set(index, select.value);
+      else state.runnerItemDatasets.delete(index);
+      updateRunnerFooter();
+    });
+  });
   updateRunnerFooter();
 }
 
-function openRunner() {
+async function openRunner() {
   if (state.runnerRunning) {
     toast("A run is already in progress", true);
     return;
@@ -1946,9 +3022,17 @@ function openRunner() {
     return;
   }
 
+  await loadTestData();
+  state.runnerDatasetMode = "none";
+  state.runnerDatasetId = "";
+  state.runnerRepeats = new Map();
+  state.runnerItemDatasets = new Map();
+  populateRunnerDatasets();
   state.runnerNodes = nodes;
   state.runnerSelected = new Set(nodes.map((_, index) => index));
   state.runnerDone = false;
+  state.runnerStop = false;
+  state.runnerLastCases = [];
   $("#runnerSelect").hidden = false;
   $("#runnerProgress").hidden = true;
   $("#runnerLiveReport").innerHTML = "";
@@ -1957,9 +3041,9 @@ function openRunner() {
   $("#runnerProgressLabel").textContent = `0 / ${nodes.length}`;
   $("#runnerExportBtn").disabled = true;
   $("#runnerSub").textContent = "Current request";
-  const runBtn = $("#runnerRunBtn");
-  runBtn.disabled = false;
-  runBtn.textContent = "Run";
+  $("#runnerRetryBtn").hidden = true;
+  $("#runnerBackBtn").hidden = true;
+  $("#runnerCloseBtn").hidden = false;
   renderRunnerList();
   showModal("runnerModal");
 }
@@ -1969,14 +3053,15 @@ function setRunnerProgress(done, total) {
   $("#runnerProgressLabel").textContent = `${done} / ${total}`;
 }
 
-function showRunnerStart(node, startedAt, index, total) {
+function showRunnerStart(node, startedAt, index, total, entry = null) {
   const request = node.item.request || {};
   const method = String(request.method || "GET").toUpperCase();
   let url = request.url?.raw || "";
-  try { url = buildRequest(node.item, collectVars()).url; } catch { /* show the raw URL */ }
+  try { url = buildRequest(node.item, collectVars(entry?.rowVars)).url; } catch { /* show the raw URL */ }
+  const caseLabel = caseSummaryText(entry) ? ` · ${caseSummaryText(entry)}` : "";
   $("#runnerCurrent").innerHTML = `
     <div class="runner-line">
-      <span class="status-chip muted">Running ${index} of ${total}</span>
+      <span class="status-chip muted">Running ${index} of ${total}${esc(caseLabel)}</span>
       <span class="m m-${esc(method)}">${esc(method)}</span>
       <span class="runner-url">${esc(url)}</span>
     </div>
@@ -2013,6 +3098,24 @@ function showRunnerDetail(result) {
   $("#runnerCurrent").innerHTML = `${runnerHeadHtml(result)}${renderResultDetail(result)}`;
 }
 
+/* Case label parts: dataset row and repeat number when they apply. */
+function caseSummaryText(result) {
+  if (!result) return "";
+  const parts = [];
+  if (result.caseRow) parts.push(`Row ${result.caseRow}`);
+  if (result.caseRepeat) parts.push(`Repeat ${result.caseRepeat}`);
+  return parts.join(" · ");
+}
+
+function caseTagHtml(result) {
+  const text = caseSummaryText(result);
+  return text ? ` <span class="case-tag">${esc(text)}</span>` : "";
+}
+
+function caseVarsText(result) {
+  return Object.entries(result.caseVars || {}).map(([key, value]) => `${key}=${value}`).join(", ");
+}
+
 function appendRunnerRow(result, index) {
   const wrap = $("#runnerLiveReport");
   if (!wrap.querySelector("table")) {
@@ -2022,14 +3125,14 @@ function appendRunnerRow(result, index) {
   }
   const total = result.tests.length;
   const passed = result.tests.filter((test) => test.passed).length;
-  const good = !result.error && passed === total;
+  const good = !isFailedResult(result);
   const row = document.createElement("tr");
   row.className = "runner-row";
   row.dataset.index = String(state.runResults.length - 1);
   row.title = "Click to see the response details";
   row.innerHTML = `
     <td class="num">${index}</td>
-    <td>${esc(result.path?.join(" / ") || result.name)}</td>
+    <td>${esc(result.path?.join(" / ") || result.name)}${caseTagHtml(result)}</td>
     <td class="num">${esc(result.error ? "Error" : result.status ?? "-")}</td>
     <td class="num">${result.timeMs} ms</td>
     <td class="num">${total ? `${passed}/${total}` : "-"}</td>
@@ -2046,13 +3149,59 @@ function appendRunnerRow(result, index) {
   wrap.scrollTop = wrap.scrollHeight;
 }
 
-async function startRun() {
-  const picked = runnerSelection();
-  if (!picked.length) return;
+const RUNNER_DELAY_DEFAULT = 250;
+const RUNNER_DELAY_MAX = 5000;
+
+/* Wait time between requests, in ms. Empty or bad input uses the default. */
+function runnerDelayMs() {
+  const input = $("#runnerDelay");
+  const raw = input ? Number(input.value) : NaN;
+  if (!Number.isFinite(raw)) return RUNNER_DELAY_DEFAULT;
+  return Math.min(RUNNER_DELAY_MAX, Math.max(0, Math.round(raw)));
+}
+
+/* Wait between requests. Stop wakes it up at once. */
+function waitRunnerDelay(ms) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      state.runnerDelayCancel = null;
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    state.runnerDelayCancel = done;
+  });
+}
+
+function isFailedResult(result) {
+  return Boolean(result.error) || (result.tests || []).some((test) => !test.passed);
+}
+
+/* Cases of the last run whose result failed, in the same order as the results. */
+function failedRunnerCases() {
+  const cases = state.runnerLastCases || [];
+  return cases.filter((_, index) => {
+    const result = state.runResults[index];
+    return result ? isFailedResult(result) : false;
+  });
+}
+
+/* Run the given cases, or build cases from the picked requests and dataset. */
+async function startRun(cases, keepVars = false) {
+  const picked = cases || runnerCases();
+  if (!picked.length) {
+    if (runnerSelectedIndexes().length) toast("A picked dataset has no rows", true);
+    return;
+  }
   const total = picked.length;
+  const delay = runnerDelayMs();
+  $("#runnerDelay").value = delay;
   state.runnerRunning = true;
   state.runnerDone = false;
-  state.runtimeVars = {};
+  state.runnerStop = false;
+  state.runnerLastCases = picked;
+  if (!keepVars) state.runtimeVars = {};
   state.runResults = [];
 
   $("#runnerSelect").hidden = true;
@@ -2063,21 +3212,40 @@ async function startRun() {
   const runBtn = $("#runnerRunBtn");
   runBtn.disabled = true;
   runBtn.textContent = "Running…";
+  const stopBtn = $("#runnerStopBtn");
+  stopBtn.hidden = false;
+  stopBtn.disabled = false;
+  stopBtn.textContent = "Stop";
+  $("#runnerRetryBtn").hidden = true;
+  $("#runnerBackBtn").hidden = true;
+  $("#runnerCloseBtn").hidden = true;
+  $("#runnerCloseX").hidden = true;
+  $("#runnerExportBtn").disabled = true;
   const runStartedAt = Date.now();
 
   for (let index = 0; index < picked.length; index += 1) {
-    const node = picked[index];
+    if (index > 0) {
+      await waitRunnerDelay(delay);
+      if (state.runnerStop) break;
+    }
+    const entry = picked[index];
+    const node = entry.node;
     const startedAt = new Date();
-    showRunnerStart(node, startedAt, index + 1, total);
+    showRunnerStart(node, startedAt, index + 1, total, entry);
     let result;
     try {
-      result = await executeNode(node);
+      result = await executeNode(node, entry.rowVars);
     } catch (err) {
       result = {
         name: node.name, path: node.path, method: "GET", url: "", status: null, statusText: "",
         timeMs: 0, headers: [], body: "", tests: [], logs: [], error: err.message || String(err),
       };
     }
+    if (entry.rowNumber) {
+      result.caseRow = entry.rowNumber;
+      result.caseVars = entry.rowVars;
+    }
+    if (entry.repeatNumber) result.caseRepeat = entry.repeatNumber;
     const finishedAt = new Date();
     result.startedAt = startedAt.toISOString();
     result.finishedAt = finishedAt.toISOString();
@@ -2085,23 +3253,50 @@ async function startRun() {
     appendRunnerRow(result, index + 1);
     showRunnerResult(result);
     setRunnerProgress(index + 1, total);
+    await recordHistory(node, result);
   }
 
+  const finished = state.runResults.length;
+  const stopped = state.runnerStop && finished < total;
+  const failedCases = failedRunnerCases();
+  state.runnerStop = false;
+  stopBtn.hidden = true;
+  await saveRunReport();
   state.runnerRunning = false;
   state.runnerDone = true;
   const summary = summarize(state.runResults);
   const seconds = ((Date.now() - runStartedAt) / 1000).toFixed(1);
   $("#runnerProgressLabel").textContent =
-    `${total} / ${total} · ${seconds}s · ${summary.passed} passed, ${summary.failed} failed`;
+    `${finished} / ${total}${stopped ? " · stopped" : ""} · ${seconds}s · ${summary.passed} passed, ${summary.failed} failed`;
   if (state.runResults.length) renderResult(state.runResults[state.runResults.length - 1]);
   $("#runnerExportBtn").disabled = state.runResults.length === 0;
+  $("#runnerCloseX").hidden = false;
   runBtn.disabled = false;
   runBtn.textContent = "Close";
+  $("#runnerBackBtn").hidden = false;
+  const retryBtn = $("#runnerRetryBtn");
+  retryBtn.textContent = `Retry ${failedCases.length} failed`;
+  retryBtn.hidden = failedCases.length === 0;
+  if (stopped) toast("Run stopped. Finished requests are in the results.", true);
+}
+
+/* Go from the finished run back to the request selection, choices kept. */
+function backToRunnerSelect() {
+  if (state.runnerRunning) return;
+  state.runnerDone = false;
+  state.runnerStop = false;
+  $("#runnerProgress").hidden = true;
+  $("#runnerSelect").hidden = false;
+  $("#runnerBackBtn").hidden = true;
+  $("#runnerRetryBtn").hidden = true;
+  $("#runnerCloseBtn").hidden = false;
+  $("#runnerCloseX").hidden = false;
+  renderRunnerList();
 }
 
 function wireRunner() {
   $("#runCollectionBtn").addEventListener("click", openRunner);
-  $("#runnerCloseBtn").addEventListener("click", () => hideModal("runnerModal"));
+  $("#runnerCloseBtn").addEventListener("click", () => closeModal("runnerModal"));
   $("#runnerExportBtn").addEventListener("click", () => {
     hideModal("runnerModal");
     openReport();
@@ -2118,6 +3313,35 @@ function wireRunner() {
     if (state.runnerRunning) return;
     if (state.runnerDone) { hideModal("runnerModal"); return; }
     startRun();
+  });
+  $("#runnerBackBtn").addEventListener("click", backToRunnerSelect);
+  $("#runnerStopBtn").addEventListener("click", () => {
+    if (!state.runnerRunning || state.runnerStop) return;
+    state.runnerStop = true;
+    if (state.runnerDelayCancel) state.runnerDelayCancel();
+    const stopBtn = $("#runnerStopBtn");
+    stopBtn.disabled = true;
+    stopBtn.textContent = "Stopping…";
+  });
+  $("#runnerDatasetMode").addEventListener("change", (event) => {
+    if (state.runnerRunning) return;
+    state.runnerDatasetMode = event.target.value;
+    $("#runnerDatasetWrap").hidden = state.runnerDatasetMode !== "same";
+    renderRunnerList();
+  });
+  $("#runnerDataset").addEventListener("change", (event) => {
+    if (state.runnerRunning) return;
+    state.runnerDatasetId = event.target.value;
+    updateRunnerFooter();
+  });
+  $("#runnerRetryBtn").addEventListener("click", () => {
+    if (state.runnerRunning) return;
+    const cases = failedRunnerCases();
+    if (!cases.length) {
+      toast("No failed requests to retry", true);
+      return;
+    }
+    startRun(cases, true);
   });
 }
 
@@ -2217,8 +3441,14 @@ function renderResultDetail(result) {
     ? `<pre class="detail-body detail-error">${esc(result.error)}</pre>`
     : `<pre class="detail-body">${esc(prettyBody(result.body))}</pre>`;
   const logs = result.logs?.length ? result.logs.join("\n") : "(no logs)";
+  const caseVars = caseVarsText(result);
+  const caseLabel = caseSummaryText(result);
+  const caseLine = caseLabel
+    ? `<div class="detail-meta case-vars">${esc(caseLabel)}${caseVars ? `: ${esc(caseVars)}` : ""}</div>`
+    : "";
   return `
     <div class="result-detail">
+      ${caseLine}
       <div class="detail-meta">
         <span class="badge ${result.error || result.status >= 400 ? "fail" : "pass"}">${esc(resultStatus(result))}</span>
         <span>${result.status != null ? esc(`${result.status} ${result.statusText || ""}`.trim()) : "No response"}</span>
@@ -2265,7 +3495,7 @@ function renderReport(results) {
     const status = resultStatus(result);
     return `<tr class="report-row" data-index="${index}" tabindex="0" title="Click to see test results and response">
       <td class="expand"><span class="row-caret">&#9656;</span></td>
-      <td>${esc(result.path?.join(" / ") || result.name)}</td>
+      <td>${esc(result.path?.join(" / ") || result.name)}${caseTagHtml(result)}</td>
       <td class="num ${"m-" + result.method}">${esc(result.method)}</td>
       <td class="num">${esc(status)}</td>
       <td class="num">${result.timeMs} ms</td>
@@ -2301,14 +3531,107 @@ function currentReportSource() {
   return state.runResults.length ? state.runResults : (state.lastResult ? [state.lastResult] : []);
 }
 
-/* Open the report window for the last run, or for the last sent request. */
-function openReport() {
-  const results = currentReportSource();
-  if (!results.length) {
+/* Results shown in the report window: a saved run, or the live results. */
+function reportResults() {
+  return state.reportView?.results || currentReportSource();
+}
+
+function syncReportButton() {
+  $("#exportReportBtn").disabled = !currentReportSource().length && !state.reports.length;
+}
+
+async function loadReports() {
+  try {
+    const items = await api("/api/reports");
+    state.reports = Array.isArray(items) ? items : [];
+  } catch (err) {
+    toast(err.message, true);
+  }
+  syncReportButton();
+}
+
+/* Save a collection run so it can be opened again later (best effort). */
+async function saveRunReport() {
+  if (!state.runResults.length) return;
+  const col = state.activeCollection;
+  try {
+    const saved = await api("/api/reports", {
+      method: "POST",
+      body: JSON.stringify({
+        at: Date.now(),
+        collectionId: col?.id || "",
+        collectionName: col?.name || "Collection",
+        results: state.runResults,
+      }),
+    });
+    state.reports = [saved, ...state.reports].slice(0, REPORT_LIMIT);
+  } catch { /* the report window still shows the live results */ }
+}
+
+function renderReportList() {
+  const list = $("#reportList");
+  if (!list) return;
+  const live = currentReportSource();
+  let html = `<button class="dataset-item${state.reportView === null ? " active" : ""}" type="button" data-live="1">
+      <span>Latest</span><span class="count">${live.length}</span>
+    </button>`;
+  if (!state.reports.length) {
+    html += '<p class="empty">No saved runs yet.</p>';
+  } else {
+    for (const report of state.reports) {
+      const when = new Date(report.at);
+      const clock = when.toLocaleTimeString([], { hour12: false });
+      const active = state.reportView?.id === report.id ? " active" : "";
+      html += `<button class="dataset-item${active}" type="button" data-report="${esc(report.id)}" title="${esc(when.toLocaleString())}">
+        <span>${esc(report.collectionName || "Collection")} · ${esc(clock)}</span>
+        <span class="count">${report.summary?.total ?? 0}</span>
+      </button>`;
+    }
+  }
+  list.innerHTML = html;
+  $("[data-live]", list).addEventListener("click", () => {
+    state.reportView = null;
+    renderReportList();
+    renderReport(currentReportSource());
+  });
+  list.querySelectorAll("[data-report]").forEach((btn) => {
+    btn.addEventListener("click", () => openSavedReport(btn.dataset.report));
+  });
+}
+
+async function openSavedReport(id) {
+  try {
+    const saved = await api(`/api/reports/${id}`);
+    state.reportView = saved;
+    renderReportList();
+    renderReport(saved.results || []);
+  } catch (err) {
+    await loadReports();
+    if (state.reportView?.id === id) {
+      state.reportView = null;
+      renderReport(currentReportSource());
+    }
+    renderReportList();
+    toast(err.message, true);
+  }
+}
+
+/* Open the report window: live results if any, else the newest saved run. */
+async function openReport() {
+  state.reportView = null;
+  await loadReports();
+  const live = currentReportSource();
+  if (!live.length && !state.reports.length) {
     toast("Run a request or a collection first", true);
     return;
   }
-  renderReport(results);
+  if (live.length) {
+    renderReportList();
+    renderReport(live);
+  } else {
+    await openSavedReport(state.reports[0].id);
+    if (!state.reportView) renderReport([]);
+  }
   showModal("reportModal");
 }
 
@@ -2322,9 +3645,37 @@ function download(filename, content, type) {
 }
 
 function exportJson() {
-  const results = currentReportSource();
+  const results = reportResults();
   if (!results.length) return;
   download("postman-report.json", JSON.stringify({ summary: summarize(results), results }, null, 2), "application/json");
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function exportCsv() {
+  const results = reportResults();
+  if (!results.length) return;
+  const rows = [["Request", "Case", "Method", "URL", "Status", "Time (ms)", "Tests passed", "Tests failed", "Result", "Error"]];
+  for (const result of results) {
+    const passed = result.tests.filter((test) => test.passed).length;
+    rows.push([
+      result.path?.join(" / ") || result.name || "",
+      caseSummaryText(result),
+      result.method || "",
+      result.url || "",
+      resultStatus(result),
+      result.timeMs ?? 0,
+      passed,
+      result.tests.length - passed,
+      isFailedResult(result) ? "failed" : "passed",
+      result.error || "",
+    ]);
+  }
+  const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+  download("postman-report.csv", csv, "text/csv");
 }
 
 function exportResultDetail(result) {
@@ -2354,7 +3705,7 @@ function exportResultDetail(result) {
 }
 
 function exportHtml() {
-  const results = currentReportSource();
+  const results = reportResults();
   if (!results.length) return;
   const summary = summarize(results);
   const rows = results.map((result) => {
@@ -2363,7 +3714,7 @@ function exportHtml() {
     const status = result.error ? "ERROR" : result.status;
     return `<section class="req">
       <h3>${esc(result.method)} ${esc(result.url)} <span class="${result.error || passCount !== total ? "fail" : "pass"}">${esc(status ?? "-")} · ${result.timeMs} ms · ${formatBytes(result.size)}</span></h3>
-      <p class="path">${esc(result.path?.join(" / ") || result.name)}</p>
+      <p class="path">${esc(result.path?.join(" / ") || result.name)}${caseSummaryText(result) ? ` · ${esc(caseSummaryText(result))}` : ""}</p>
       ${exportResultDetail(result)}
     </section>`;
   }).join("");
@@ -3328,9 +4679,11 @@ function wireEditor() {
     const value = $("#urlInput").value;
     if (typeof state.selected.request.url === "object" && state.selected.request.url) {
       state.selected.request.url.raw = value;
+      state.selected.request.url.query = parseQueryParams(value).map((param) => ({ key: param.key, value: param.value }));
     } else {
       state.selected.request.url = value;
     }
+    renderParamsRows();
     markDirty();
   });
 
@@ -3373,6 +4726,106 @@ function wireEditor() {
   $("#preInput").addEventListener("scroll", syncPreHighlight);
 
   $("#addHeaderBtn").addEventListener("click", () => addHeaderRow());
+
+  $("#addParamBtn").addEventListener("click", () => {
+    addParamRow();
+    const rows = $$("#paramsRows .param-row");
+    rows[rows.length - 1]?.querySelector(".h-key")?.focus();
+  });
+
+  $("#bodyType").addEventListener("change", () => {
+    if (!state.selected) return;
+    const mode = $("#bodyType").value;
+    if (mode === "none") {
+      state.selected.request.body = { ...(state.selected.request.body || {}), mode: "none" };
+      renderBodyEditor(state.selected.request.body);
+    } else {
+      ensureBody(state.selected, mode);
+      renderBodyEditor(state.selected.request.body);
+    }
+    markDirty();
+  });
+
+  $("#bodyRawLang").addEventListener("change", () => {
+    if (!state.selected) return;
+    setRawLanguage(state.selected, $("#bodyRawLang").value);
+    markDirty();
+  });
+
+  $("#addUrlencodedBtn").addEventListener("click", () => {
+    if (!state.selected) return;
+    ensureBody(state.selected, "urlencoded");
+    addBodyFieldRow("urlencoded", {});
+    syncBodyFields("urlencoded");
+    const rows = $$("#urlencodedRows .body-field-row");
+    rows[rows.length - 1]?.querySelector(".bf-key")?.focus();
+  });
+
+  $("#addFormdataBtn").addEventListener("click", () => {
+    if (!state.selected) return;
+    ensureBody(state.selected, "formdata");
+    addBodyFieldRow("formdata", {});
+    syncBodyFields("formdata");
+    const rows = $$("#formdataRows .body-field-row");
+    rows[rows.length - 1]?.querySelector(".bf-key")?.focus();
+  });
+
+  $("#bodyFileChooseBtn").addEventListener("click", () => $("#bodyFileInput").click());
+  $("#bodyFileInput").addEventListener("change", async (event) => {
+    const file = event.target.files?.[0];
+    if (!file || !state.selected) return;
+    try {
+      const data = await readFileBase64(file);
+      const body = ensureBody(state.selected, "file");
+      body.file = { src: file.name, fileName: file.name, contentType: file.type || "", data };
+      renderBinaryFileField(body.file);
+      markDirty();
+    } catch (err) {
+      toast(err.message || "File read failed", true);
+    }
+  });
+  $("#bodyFileClearBtn").addEventListener("click", () => {
+    if (!state.selected) return;
+    const body = ensureBody(state.selected, "file");
+    body.file = {};
+    renderBinaryFileField(body.file);
+    markDirty();
+  });
+
+  $("#scopeAuthType").addEventListener("change", () => {
+    const draft = state.scopeDraft;
+    if (!draft) return;
+    const type = $("#scopeAuthType").value;
+    if (type === "none") {
+      draft.auth = { type: "noauth" };
+    } else {
+      if (!draft.auth || !AUTH_TYPES.has(draft.auth.type)) draft.auth = {};
+      draft.auth.type = type;
+      if (!Array.isArray(draft.auth[type])) draft.auth[type] = [];
+    }
+    renderScopeAuthFields();
+  });
+
+  $("#saveScopeBtn").addEventListener("click", saveScopeSettings);
+
+  $("#authType").addEventListener("change", () => {
+    const item = state.selected;
+    if (!item) return;
+    const type = $("#authType").value;
+    item.request = item.request || {};
+    if (type === "inherit") {
+      if (item.request.auth) delete item.request.auth;
+    } else if (type === "none") {
+      if (item.request.auth) item.request.auth.type = "noauth";
+      else item.request.auth = { type: "noauth" };
+    } else {
+      const auth = item.request.auth = item.request.auth || {};
+      auth.type = type;
+      if (!Array.isArray(auth[type])) auth[type] = [];
+    }
+    renderAuthEditor(item);
+    markDirty();
+  });
 }
 
 function currentTheme() {
@@ -3484,11 +4937,30 @@ function wireMoreMenu() {
   });
 }
 
+/* Ctrl/Cmd+Enter sends the open request; Ctrl/Cmd+S saves it. */
+function wireShortcuts() {
+  document.addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if (anyModalOpen()) return;
+    const key = event.key.toLowerCase();
+    if (key === "enter") {
+      event.preventDefault();
+      if (!$("#sendBtn").disabled) sendCurrent();
+    } else if (key === "s") {
+      event.preventDefault();
+      saveCurrentRequest();
+    }
+  });
+}
+
 function init() {
   wireTabs();
   wireEditor();
   wireTheme();
   wireResponseSide();
+  wireShortcuts();
+  window.addEventListener("pagehide", flushPendingSave);
+  window.addEventListener("beforeunload", flushPendingSave);
 
   $("#sendBtn").addEventListener("click", sendCurrent);
   $("#saveBtn").addEventListener("click", saveCurrentRequest);
@@ -3514,6 +4986,12 @@ function init() {
   $("#exportReportBtn").addEventListener("click", openReport);
   $("#exportJsonBtn").addEventListener("click", exportJson);
   $("#exportHtmlBtn").addEventListener("click", exportHtml);
+  $("#exportCsvBtn").addEventListener("click", exportCsv);
+
+  $("#treeSearch").addEventListener("input", (event) => {
+    state.requestFilter = event.target.value;
+    renderTree();
+  });
 
   $("#importBtn").addEventListener("click", () => $("#importFile").click());
   $("#importFile").addEventListener("change", (event) => {
@@ -3534,6 +5012,7 @@ function init() {
     state.activeCollection = null;
     state.selected = null;
     state.activeTabId = null;
+    setRequestFilter("");
     renderCollectionList();
     renderTree();
     renderTabs();
@@ -3546,6 +5025,8 @@ function init() {
   wireMoreMenu();
   $("#testDataBtn").addEventListener("click", openTestData);
   $("#testMatrixBtn").addEventListener("click", openTestMatrix);
+  $("#historyBtn").addEventListener("click", openHistory);
+  $("#clearHistoryBtn").addEventListener("click", clearHistory);
   $("#exportBtn").addEventListener("click", openExportModal);
   $("#exportAllCollectionsBtn").addEventListener("click", () => toggleExportAll("Collection"));
   $("#exportAllEnvironmentsBtn").addEventListener("click", () => toggleExportAll("Environment"));
@@ -3599,17 +5080,18 @@ function init() {
   });
 
   $$("[data-close]").forEach((button) => {
-    button.addEventListener("click", () => hideModal(button.dataset.close));
+    button.addEventListener("click", () => closeModal(button.dataset.close));
   });
   $$(".modal").forEach((modal) => {
     modal.addEventListener("click", (event) => {
-      if (event.target === modal) modal.hidden = true;
+      if (event.target === modal) closeModal(modal.id);
     });
   });
 
   loadCollections()
     .then(() => loadEnvironments())
     .then(() => loadTestData())
+    .then(() => loadReports())
     .then(() => {
       if (state.collections.length) selectCollection(state.collections[0].id);
     })
