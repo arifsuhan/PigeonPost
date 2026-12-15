@@ -18,6 +18,7 @@ const state = {
   selected: null,         // Postman request item
   runtimeVars: {},        // values set by scripts during a run
   lastResult: null,
+  lastResultItem: null,       // request that lastResult belongs to
   runResults: [],
   editingEnvId: null,
   saveTimer: null,
@@ -26,6 +27,8 @@ const state = {
   requestMode: "manual",      // new-request modal tab
   moveRequest: null,          // request being moved to another folder
   requestFilter: "",          // sidebar text filter for the collection tree
+  dragNode: null,             // tree request or folder being dragged
+  dragPosition: null,         // "before" | "after" | "inside"
   history: [],                // recent sent requests, newest first
   reports: [],                // saved run report summaries
   reportView: null,           // saved run shown in the report window (null = live results)
@@ -50,7 +53,13 @@ const state = {
   activeTabId: null,
   tabSeq: 0,
   scopeTarget: null,          // collection or folder being edited in scopeModal
-  scopeDraft: null,           // { auth, event } draft for that scope
+  scopeTargetIsCollection: false, // show the collection variables rows
+  scopeDraft: null,           // { auth, event, variable } draft for that scope
+  responseRaw: false,         // response Body shows the exact text
+  responseSearch: "",         // response Body search text
+  responseMatchIndex: 0,      // current search match
+  responseMatches: 0,         // total search matches
+  codeLang: "curl",           // snippet language in the Code tab
 };
 
 /* ------------------------------------------------------------------ */
@@ -457,6 +466,17 @@ function folderHasMatch(folder, query) {
       : (child.request ? requestMatches(child, query) : false));
 }
 
+/* Path keys of every folder in the tree, in render order. */
+function collectFolderKeys(items, path = [], out = []) {
+  for (const item of items || []) {
+    if (!Array.isArray(item.item)) continue;
+    const next = [...path, item.name || "Folder"];
+    out.push(next.join("/"));
+    collectFolderKeys(item.item, next, out);
+  }
+  return out;
+}
+
 function renderTree() {
   const tree = $("#collectionTree");
   tree.innerHTML = "";
@@ -488,7 +508,7 @@ function renderTree() {
   settingsBtn.type = "button";
   settingsBtn.className = "btn small ghost";
   settingsBtn.textContent = "Settings";
-  settingsBtn.title = "Collection auth and shared scripts";
+  settingsBtn.title = "Collection auth, variables and shared scripts";
   settingsBtn.addEventListener("click", () => openScopeSettings(
     state.activeCollection.raw, `Collection: ${state.activeCollection.name || "Collection"}`,
   ));
@@ -504,6 +524,34 @@ function renderTree() {
     tree.appendChild(empty);
     return;
   }
+
+  const folderKeys = collectFolderKeys(items);
+  if (folderKeys.length) {
+    const foldActions = document.createElement("div");
+    foldActions.className = "tree-actions tree-actions-fold";
+    const expandBtn = document.createElement("button");
+    expandBtn.type = "button";
+    expandBtn.className = "btn small ghost";
+    expandBtn.textContent = "Expand all";
+    expandBtn.title = "Open every folder in this collection";
+    expandBtn.addEventListener("click", () => {
+      state.collapsedFolders.clear();
+      renderTree();
+    });
+    const collapseBtn = document.createElement("button");
+    collapseBtn.type = "button";
+    collapseBtn.className = "btn small ghost";
+    collapseBtn.textContent = "Collapse all";
+    collapseBtn.title = "Close every folder in this collection";
+    collapseBtn.addEventListener("click", () => {
+      state.collapsedFolders.clear();
+      for (const key of folderKeys) state.collapsedFolders.add(key);
+      renderTree();
+    });
+    foldActions.append(expandBtn, collapseBtn);
+    tree.appendChild(foldActions);
+  }
+
   const query = state.requestFilter.trim().toLowerCase();
   renderItems(items, 0, tree, [], query);
   if (query && !tree.querySelector(".tree-row")) {
@@ -549,6 +597,7 @@ function renderItems(items, depth, container, path, query = "") {
         { label: "Move to folder\u2026", run: () => openMoveRequest(item) },
         { label: "Delete request", danger: true, run: () => deleteRequest(item) },
       ]));
+      if (!query) wireTreeDrag(rowWrap, rowWrap, item, "request");
       container.appendChild(rowWrap);
     }
   }
@@ -598,12 +647,14 @@ function renderFolder(folder, depth, container, path, query = "") {
     { label: "Delete folder", danger: true, run: () => deleteFolder(folder) },
   ]));
   wrap.appendChild(head);
+  if (!query) wireTreeDrag(head, head, folder, "folder");
 
   if (!collapsed) {
     const kids = document.createElement("div");
     kids.className = "folder-children";
     renderItems(children, depth + 1, kids, path, query);
     wrap.appendChild(kids);
+    if (!query) wireFolderSpaceDrop(kids, head, folder);
   }
 
   container.appendChild(wrap);
@@ -979,6 +1030,164 @@ function folderNamePath(items, target, trail = []) {
     if (found) return found;
   }
   return null;
+}
+
+/* Drag and drop: move requests and folders before, after or inside each other. */
+function treeContainsNode(node, target) {
+  if (node === target) return true;
+  return (node?.item || []).some((child) => treeContainsNode(child, target));
+}
+
+/* Move dragNode relative to targetNode. position: "before" | "after" | "inside".
+   A folder cannot go into itself or into one of its own folders. */
+function moveTreeNode(root, dragNode, targetNode, position) {
+  if (!root || !dragNode || !targetNode || dragNode === targetNode) return false;
+  if (Array.isArray(dragNode.item) && treeContainsNode(dragNode, targetNode)) return false;
+  const rootItems = root.item || (root.item = []);
+  const from = findParentArray(rootItems, dragNode);
+  if (!from) return false;
+  let destItems;
+  if (position === "inside") {
+    if (!Array.isArray(targetNode.item)) return false;
+    destItems = targetNode.item;
+  } else {
+    destItems = findParentArray(rootItems, targetNode);
+    if (!destItems) return false;
+  }
+  from.splice(from.indexOf(dragNode), 1);
+  if (position === "inside") {
+    destItems.push(dragNode);
+  } else {
+    const targetIndex = destItems.indexOf(targetNode);
+    destItems.splice(position === "before" ? targetIndex : targetIndex + 1, 0, dragNode);
+  }
+  return true;
+}
+
+/* Put a node at the end of the collection root list. */
+function moveTreeNodeToRoot(root, dragNode) {
+  if (!root || !dragNode) return false;
+  const rootItems = root.item || (root.item = []);
+  const from = findParentArray(rootItems, dragNode);
+  if (!from) return false;
+  if (from === rootItems && rootItems[rootItems.length - 1] === dragNode) return false;
+  from.splice(from.indexOf(dragNode), 1);
+  rootItems.push(dragNode);
+  return true;
+}
+
+function canDropNode(dragNode, targetNode, position) {
+  if (!dragNode || !targetNode || dragNode === targetNode) return false;
+  if (Array.isArray(dragNode.item) && treeContainsNode(dragNode, targetNode)) return false;
+  if (position === "inside" && !Array.isArray(targetNode.item)) return false;
+  return true;
+}
+
+function dropPositionFor(kind, clientY, el) {
+  const rect = el.getBoundingClientRect();
+  const ratio = rect.height ? (clientY - rect.top) / rect.height : 0;
+  if (kind === "folder") {
+    if (ratio < 0.28) return "before";
+    if (ratio > 0.72) return "after";
+    return "inside";
+  }
+  return ratio < 0.5 ? "before" : "after";
+}
+
+function clearDropMarks() {
+  $$(".drop-before, .drop-after, .drop-inside").forEach((el) => {
+    el.classList.remove("drop-before", "drop-after", "drop-inside");
+  });
+}
+
+function setDropMark(el, position) {
+  el.classList.remove("drop-before", "drop-after", "drop-inside");
+  if (position) el.classList.add(position === "inside" ? "drop-inside" : `drop-${position}`);
+}
+
+function finishTreeDrag() {
+  state.dragNode = null;
+  state.dragPosition = null;
+  clearDropMarks();
+  $$(".dragging").forEach((el) => el.classList.remove("dragging"));
+  const tree = $("#collectionTree");
+  if (tree) tree.classList.remove("drop-root");
+}
+
+function wireTreeDrag(markEl, dragEl, node, kind) {
+  dragEl.draggable = true;
+  dragEl.addEventListener("dragstart", (event) => {
+    if (state.requestFilter.trim()) { event.preventDefault(); return; }
+    state.dragNode = node;
+    clearDropMarks();
+    markEl.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+    try { event.dataTransfer.setData("text/plain", node.name || "item"); } catch { /* ignore */ }
+    event.stopPropagation();
+  });
+  dragEl.addEventListener("dragend", finishTreeDrag);
+  markEl.addEventListener("dragover", (event) => {
+    const dragNode = state.dragNode;
+    if (!dragNode) return;
+    const position = dropPositionFor(kind, event.clientY, dragEl);
+    if (!canDropNode(dragNode, node, position)) { setDropMark(markEl, null); return; }
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    state.dragPosition = position;
+    setDropMark(markEl, position);
+  });
+  markEl.addEventListener("dragleave", (event) => {
+    if (event.relatedTarget && markEl.contains(event.relatedTarget)) return;
+    setDropMark(markEl, null);
+  });
+  markEl.addEventListener("drop", (event) => {
+    if (!state.dragNode) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const dragNode = state.dragNode;
+    const position = dropPositionFor(kind, event.clientY, dragEl);
+    const root = state.activeCollection?.raw;
+    const ok = canDropNode(dragNode, node, position) && moveTreeNode(root, dragNode, node, position);
+    if (ok) {
+      const name = dragNode.name || "Item";
+      finishTreeDrag();
+      renderTree();
+      markDirty();
+      toast(`Moved "${name}"`);
+    } else {
+      finishTreeDrag();
+    }
+  });
+}
+
+/* Drop into the open space of a folder: add the item at the end of the folder. */
+function wireFolderSpaceDrop(zoneEl, headEl, folder) {
+  zoneEl.addEventListener("dragover", (event) => {
+    const dragNode = state.dragNode;
+    if (!dragNode || !canDropNode(dragNode, folder, "inside")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "move";
+    setDropMark(headEl, "inside");
+  });
+  zoneEl.addEventListener("drop", (event) => {
+    if (!state.dragNode) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const dragNode = state.dragNode;
+    const root = state.activeCollection?.raw;
+    const ok = canDropNode(dragNode, folder, "inside") && moveTreeNode(root, dragNode, folder, "inside");
+    if (ok) {
+      const name = dragNode.name || "Item";
+      finishTreeDrag();
+      renderTree();
+      markDirty();
+      toast(`Moved "${name}"`);
+    } else {
+      finishTreeDrag();
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -1429,6 +1638,44 @@ function setScript(item, listen, code) {
 const AUTH_TYPES = new Set(["bearer", "basic", "apikey", "oauth2"]);
 const RAW_LANGS = new Set(["json", "text", "xml", "html", "javascript"]);
 const BODY_MODES = new Set(["none", "raw", "urlencoded", "formdata", "file"]);
+const DEFAULT_REQUEST_SETTINGS = Object.freeze({ timeoutMs: 30000, followRedirects: true, verifySsl: true });
+const CODE_LANGS = new Set(["curl", "js", "python"]);
+
+/* Request options: timeout in ms, follow redirects, verify SSL. */
+function normalizeRequestSettings(settings) {
+  const src = settings && typeof settings === "object" ? settings : {};
+  const timeout = Number(src.timeoutMs);
+  const timeoutMs = Number.isFinite(timeout) && timeout >= 100 && timeout <= 300000
+    ? Math.round(timeout)
+    : DEFAULT_REQUEST_SETTINGS.timeoutMs;
+  return {
+    timeoutMs,
+    followRedirects: src.followRedirects !== false,
+    verifySsl: src.verifySsl !== false,
+  };
+}
+
+function requestSettings(item) {
+  return normalizeRequestSettings(item?.request?.settings);
+}
+
+function renderRequestSettings(item) {
+  const settings = item ? requestSettings(item) : DEFAULT_REQUEST_SETTINGS;
+  const timeout = $("#reqTimeout");
+  if (timeout) timeout.value = String(settings.timeoutMs);
+  const follow = $("#reqFollowRedirects");
+  if (follow) follow.checked = settings.followRedirects;
+  const verify = $("#reqVerifySsl");
+  if (verify) verify.checked = settings.verifySsl;
+}
+
+function writeRequestSettings(patch) {
+  if (!state.selected) return;
+  const item = state.selected;
+  item.request = item.request || {};
+  item.request.settings = normalizeRequestSettings({ ...requestSettings(item), ...patch });
+  markDirty();
+}
 
 /* Collection -> folders -> request. Used for auth and script inheritance. */
 function findScopeAncestors(target, items, trail = []) {
@@ -1574,18 +1821,65 @@ function writeAuthField(key, value) {
   markDirty();
 }
 
+/* Collection variables: save only rows with a name; values stay as typed. */
+function normalizeCollectionVars(variables) {
+  const out = [];
+  for (const entry of Array.isArray(variables) ? variables : []) {
+    const key = String(entry?.key ?? "").trim();
+    if (!key) continue;
+    out.push({ key, value: String(entry?.value ?? "") });
+  }
+  return out;
+}
+
+function addScopeVarRow(key = "", value = "") {
+  const wrap = $("#scopeVarRows");
+  if (!wrap) return;
+  const row = document.createElement("div");
+  row.className = "env-row scope-var-row";
+  row.innerHTML =
+    '<input class="e-key" placeholder="name" spellcheck="false" />' +
+    '<input class="e-value" placeholder="value" spellcheck="false" />' +
+    '<button class="remove" title="Remove variable" type="button">&#10005;</button>';
+  row.querySelector(".e-key").value = key;
+  row.querySelector(".e-value").value = value;
+  row.querySelector(".remove").addEventListener("click", () => row.remove());
+  wrap.appendChild(row);
+}
+
+function renderScopeVarRows(variables) {
+  const wrap = $("#scopeVarRows");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  for (const entry of Array.isArray(variables) ? variables : []) {
+    addScopeVarRow(entry?.key ?? "", entry?.value ?? "");
+  }
+}
+
+function collectScopeVarRows() {
+  return $$("#scopeVarRows .scope-var-row").map((row) => ({
+    key: row.querySelector(".e-key").value.trim(),
+    value: row.querySelector(".e-value").value,
+  }));
+}
+
 /* Collection and folder auth/script settings. */
 function openScopeSettings(target, title) {
   if (!target) return;
   state.scopeTarget = target;
+  state.scopeTargetIsCollection = target === state.activeCollection?.raw;
   state.scopeDraft = {
     auth: JSON.parse(JSON.stringify(target.auth || {})),
     event: JSON.parse(JSON.stringify(target.event || [])),
+    variable: JSON.parse(JSON.stringify(target.variable || [])),
   };
   $("#scopeTitle").textContent = title || "Settings";
   const type = AUTH_TYPES.has(state.scopeDraft.auth?.type) ? state.scopeDraft.auth.type : "none";
   $("#scopeAuthType").value = type;
   renderScopeAuthFields();
+  const varsSection = $("#scopeVarsSection");
+  if (varsSection) varsSection.hidden = !state.scopeTargetIsCollection;
+  if (state.scopeTargetIsCollection) renderScopeVarRows(state.scopeDraft.variable);
   $("#scopePre").value = getScript(state.scopeDraft, "prerequest");
   $("#scopeTests").value = getScript(state.scopeDraft, "test");
   showModal("scopeModal");
@@ -1627,7 +1921,11 @@ function saveScopeSettings() {
   setScript(draft, "prerequest", $("#scopePre").value);
   setScript(draft, "test", $("#scopeTests").value);
   target.event = draft.event;
+  if (state.scopeTargetIsCollection) {
+    target.variable = normalizeCollectionVars(collectScopeVarRows());
+  }
   state.scopeTarget = null;
+  state.scopeTargetIsCollection = false;
   state.scopeDraft = null;
   hideModal("scopeModal");
   markDirty();
@@ -1646,12 +1944,15 @@ function loadRequestIntoEditor(item) {
   renderParamsRows();
   renderAuthEditor(item);
   renderBodyEditor(req.body);
+  renderRequestSettings(item);
   $("#testsInput").value = getScript(item, "test");
   $("#preInput").value = getScript(item, "prerequest");
   syncBodyHighlight();
   syncUrlHighlight();
   syncTestsHighlight();
   syncPreHighlight();
+  renderExamples();
+  updateSaveExampleButton();
   renderCurl();
 }
 
@@ -1662,9 +1963,14 @@ function clearEditor() {
   $("#paramsRows").innerHTML = "";
   renderAuthEditor(null);
   renderBodyEditor(null);
+  renderRequestSettings(null);
   $("#testsInput").value = "";
   $("#preInput").value = "";
-  $("#responseBody").textContent = "";
+  state.lastResult = null;
+  state.lastResultItem = null;
+  renderExamples();
+  updateSaveExampleButton();
+  resetResponseTools();
   $("#responseHeaders").innerHTML = "";
   $("#testResults").innerHTML = "";
   $("#consoleLogs").textContent = "";
@@ -2075,6 +2381,145 @@ async function saveCurrentRequest() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Saved examples                                                     */
+/* ------------------------------------------------------------------ */
+function exampleList(item) {
+  return Array.isArray(item?.examples) ? item.examples : [];
+}
+
+/* Copy one response onto the request item as a saved example. */
+function createExample(item, result, name) {
+  const list = Array.isArray(item.examples) ? item.examples : (item.examples = []);
+  const requested = String(name || "").trim();
+  let label = requested || `Example ${list.length + 1}`;
+  const used = new Set(list.map((example) => example.name));
+  if (used.has(label)) {
+    let count = 2;
+    while (used.has(`${label} (${count})`)) count += 1;
+    label = `${label} (${count})`;
+  }
+  const example = {
+    id: `ex-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: label,
+    savedAt: Date.now(),
+    status: result?.status ?? null,
+    statusText: result?.statusText || "",
+    timeMs: Number(result?.timeMs) || 0,
+    headers: Array.isArray(result?.headers)
+      ? result.headers.map(([key, value]) => [String(key), String(value)])
+      : [],
+    body: typeof result?.body === "string" ? result.body : "",
+  };
+  list.push(example);
+  return example;
+}
+
+function deleteExample(item, id) {
+  if (!item || !Array.isArray(item.examples)) return false;
+  const next = item.examples.filter((example) => example.id !== id);
+  if (next.length === item.examples.length) return false;
+  item.examples = next;
+  return true;
+}
+
+function formatExampleTime(at) {
+  const date = new Date(Number(at) || 0);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+}
+
+function updateSaveExampleButton() {
+  const btn = $("#saveExampleBtn");
+  if (!btn) return;
+  const result = state.lastResult;
+  btn.disabled = !(
+    state.selected && result && state.lastResultItem === state.selected &&
+    !result.error && result.status !== null && result.status !== undefined
+  );
+}
+
+function saveExampleFromResponse() {
+  const item = state.selected;
+  const result = state.lastResult;
+  if (!item || !result || state.lastResultItem !== item) {
+    toast("Send the request first", true);
+    return;
+  }
+  if (result.error || result.status === null || result.status === undefined) {
+    toast("An example needs a response", true);
+    return;
+  }
+  const suggested = `Example ${exampleList(item).length + 1}`;
+  const name = window.prompt("Example name", suggested);
+  if (name === null) return;
+  const example = createExample(item, result, name);
+  renderExamples();
+  markDirty();
+  toast(`Saved example "${example.name}"`);
+}
+
+function deleteExampleFromItem(item, id) {
+  if (!deleteExample(item, id)) return;
+  renderExamples();
+  markDirty();
+  toast("Example deleted");
+}
+
+function renderExamples() {
+  const wrap = $("#examplesWrap");
+  if (!wrap) return;
+  const item = state.selected;
+  if (!item) {
+    wrap.innerHTML = '<p class="empty">Open a request to see its examples.</p>';
+    return;
+  }
+  const examples = exampleList(item);
+  if (!examples.length) {
+    wrap.innerHTML = '<p class="empty">No examples yet. Send the request, then press <b>Save example</b> above the response.</p>';
+    return;
+  }
+  wrap.innerHTML = "";
+  examples.forEach((example, index) => {
+    const card = document.createElement("section");
+    card.className = "example-card";
+    const ok = example.status !== null && example.status !== undefined;
+    const statusText = ok ? `${example.status} ${example.statusText || ""}`.trim() : "No status";
+    const header = document.createElement("div");
+    header.className = "example-head";
+    header.innerHTML =
+      `<span class="example-name">${esc(example.name || `Example ${index + 1}`)}</span>` +
+      `<span class="status-chip ${ok ? (example.status < 400 ? "ok" : "bad") : "muted"}">${esc(statusText)}</span>` +
+      `<span class="meta example-time">${esc(formatExampleTime(example.savedAt))}${example.timeMs ? ` \u00b7 ${example.timeMs} ms` : ""}</span>`;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn small ghost danger example-delete";
+    del.textContent = "Delete";
+    del.title = `Delete example "${example.name || ""}"`;
+    del.addEventListener("click", () => deleteExampleFromItem(item, example.id));
+    header.appendChild(del);
+    card.appendChild(header);
+
+    const body = String(example.body ?? "");
+    const pre = document.createElement("pre");
+    pre.className = "example-body";
+    pre.innerHTML = body ? highlightJson(prettyBody(body)) : '<span class="meta">Empty body</span>';
+    card.appendChild(pre);
+
+    if (example.headers?.length) {
+      const details = document.createElement("details");
+      details.className = "example-headers";
+      const summary = document.createElement("summary");
+      summary.textContent = `Headers (${example.headers.length})`;
+      details.appendChild(summary);
+      const table = document.createElement("div");
+      table.innerHTML = renderHeaderTable(example.headers);
+      details.appendChild(table);
+      card.appendChild(details);
+    }
+    wrap.appendChild(card);
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Request building                                                   */
 /* ------------------------------------------------------------------ */
 function authValue(scope, key) {
@@ -2193,7 +2638,60 @@ function resolveRequestBody(spec, vars) {
   return { body: null, bodyMode: "none", formData: null, file: null, previewBody: "" };
 }
 
-function finalizeRequest(method, url, headers, parts) {
+/* Postman-shaped body for a history entry, with variables resolved but the
+   original body type, fields and disabled flags kept. */
+function resolveBodyForHistory(spec, vars) {
+  const mode = bodyModeOf(spec);
+  if (mode === "raw") {
+    return {
+      mode: "raw",
+      raw: resolveVars(spec.raw || "", vars),
+      options: { raw: { language: rawLanguageOf(spec) } },
+    };
+  }
+  if (mode === "urlencoded") {
+    return {
+      mode: "urlencoded",
+      urlencoded: (spec.urlencoded || []).map((field) => {
+        const out = {
+          key: resolveVars(String(field?.key ?? ""), vars),
+          value: resolveVars(String(field?.value ?? ""), vars),
+        };
+        if (field?.disabled) out.disabled = true;
+        return out;
+      }),
+    };
+  }
+  if (mode === "formdata") {
+    return {
+      mode: "formdata",
+      formdata: (spec.formdata || []).map((field) => {
+        const type = field?.type === "file" ? "file" : "text";
+        const out = { key: resolveVars(String(field?.key ?? ""), vars), type };
+        if (field?.disabled) out.disabled = true;
+        if (type === "file") {
+          for (const key of ["src", "fileName", "contentType", "data"]) {
+            if (field?.[key]) out[key] = field[key];
+          }
+        } else {
+          out.value = resolveVars(String(field?.value ?? ""), vars);
+        }
+        return out;
+      }),
+    };
+  }
+  if (mode === "file") {
+    const file = spec.file || {};
+    const out = {};
+    for (const key of ["src", "fileName", "contentType", "data"]) {
+      if (file[key]) out[key] = file[key];
+    }
+    return { mode: "file", file: out };
+  }
+  return null;
+}
+
+function finalizeRequest(method, url, headers, parts, settings = null) {
   if (parts.bodyMode === "urlencoded" && !hasHeader(headers, "Content-Type")) {
     headers["Content-Type"] = "application/x-www-form-urlencoded";
   } else if (parts.bodyMode === "formdata") {
@@ -2202,7 +2700,7 @@ function finalizeRequest(method, url, headers, parts) {
   } else if (parts.bodyMode === "file" && !hasHeader(headers, "Content-Type")) {
     headers["Content-Type"] = parts.file?.contentType || "application/octet-stream";
   }
-  return { method, url, headers, ...parts };
+  return { method, url, headers, ...parts, settings: normalizeRequestSettings(settings) };
 }
 
 function buildRequest(item, vars) {
@@ -2222,15 +2720,15 @@ function buildRequest(item, vars) {
   const headers = resolveHeaders(req.header, vars);
   url = applyAuth(effectiveAuth(item), headers, vars, url);
   const parts = resolveRequestBody(req.body, vars);
-  return finalizeRequest((req.method || "GET").toUpperCase(), url, headers, parts);
+  return finalizeRequest((req.method || "GET").toUpperCase(), url, headers, parts, requestSettings(item));
 }
 
 /* Build a request from a pm.sendRequest spec (string URL or object). */
-function buildAdHocRequest(spec, vars, defaultAuth) {
+function buildAdHocRequest(spec, vars, defaultAuth, defaultSettings = null) {
   if (typeof spec === "string") {
     const headers = {};
     const url = applyAuth(defaultAuth, headers, vars, resolveVars(spec, vars));
-    return finalizeRequest("GET", url, headers, resolveRequestBody(null, vars));
+    return finalizeRequest("GET", url, headers, resolveRequestBody(null, vars), defaultSettings);
   }
   const req = spec && typeof spec === "object" && spec.request ? spec.request : (spec || {});
   const method = String(req.method || "GET").toUpperCase();
@@ -2257,16 +2755,26 @@ function buildAdHocRequest(spec, vars, defaultAuth) {
     specBody = typeof specBody.raw === "string" ? { mode: "raw", raw: specBody.raw } : null;
   }
   const parts = resolveRequestBody(specBody, vars);
-  return finalizeRequest(method, url, headers, parts);
+  return finalizeRequest(method, url, headers, parts, req.settings || defaultSettings);
 }
 
 function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
-function buildCurl(item) {
-  const req = buildRequest(item, collectVars());
-  const lines = [`curl --request ${req.method}`, `  --url ${shellQuote(req.url)}`];
+function curlSeconds(timeoutMs) {
+  return String(Number((Number(timeoutMs) / 1000).toFixed(3)));
+}
+
+function buildCurlForRequest(req) {
+  const settings = req.settings || DEFAULT_REQUEST_SETTINGS;
+  const lines = [
+    `curl --request ${req.method}`,
+    `  --url ${shellQuote(req.url)}`,
+    `  --max-time ${curlSeconds(settings.timeoutMs)}`,
+  ];
+  if (settings.followRedirects) lines.push("  --location");
+  if (!settings.verifySsl) lines.push("  --insecure");
   for (const [key, value] of Object.entries(req.headers)) {
     lines.push(`  --header ${shellQuote(`${key}: ${value}`)}`);
   }
@@ -2282,37 +2790,145 @@ function buildCurl(item) {
   return lines.join(" \\\n");
 }
 
+function buildCurl(item) {
+  return buildCurlForRequest(buildRequest(item, collectVars()));
+}
+
+function buildJsFetch(req) {
+  const lines = [];
+  if (req.bodyMode === "formdata") {
+    lines.push("const formData = new FormData();");
+    for (const field of req.formData || []) {
+      if (field.type === "file") {
+        lines.push(`// File field ${JSON.stringify(field.key)} (${field.fileName}): load the file, then append it`);
+        lines.push(`// formData.append(${JSON.stringify(field.key)}, fileBlob, ${JSON.stringify(field.fileName)});`);
+      } else {
+        lines.push(`formData.append(${JSON.stringify(field.key)}, ${JSON.stringify(field.value)});`);
+      }
+    }
+    lines.push("");
+  }
+  const headerEntries = Object.entries(req.headers);
+  lines.push(`const response = await fetch(${JSON.stringify(req.url)}, {`);
+  lines.push(`  method: ${JSON.stringify(req.method)},`);
+  if (headerEntries.length) {
+    lines.push("  headers: {");
+    for (const [key, value] of headerEntries) {
+      lines.push(`    ${JSON.stringify(key)}: ${JSON.stringify(value)},`);
+    }
+    lines.push("  },");
+  }
+  if (req.bodyMode === "formdata") {
+    lines.push("  body: formData,");
+  } else if ((req.bodyMode === "raw" || req.bodyMode === "urlencoded") && req.body) {
+    lines.push(`  body: ${JSON.stringify(req.body)},`);
+  } else if (req.bodyMode === "file") {
+    lines.push(`  // Binary file: ${req.file?.fileName || "file"} (${req.file?.contentType || "application/octet-stream"})`);
+    lines.push("  // Set fileBytes to an ArrayBuffer, Blob or typed array of the file.");
+    lines.push("  body: fileBytes,");
+  }
+  lines.push("});");
+  lines.push("const text = await response.text();");
+  lines.push("console.log(response.status, text);");
+  return lines.join("\n");
+}
+
+function pyString(value) {
+  return JSON.stringify(String(value ?? ""));
+}
+
+function buildPythonRequests(req) {
+  const headerEntries = Object.entries(req.headers);
+  const lines = ["import requests", "", `url = ${pyString(req.url)}`];
+  if (headerEntries.length) {
+    lines.push("headers = {");
+    for (const [key, value] of headerEntries) {
+      lines.push(`    ${pyString(key)}: ${pyString(value)},`);
+    }
+    lines.push("}");
+  }
+  lines.push("");
+  const args = [pyString(req.method), "url"];
+  if (headerEntries.length) args.push("headers=headers");
+  if (req.bodyMode === "formdata") {
+    const textFields = (req.formData || []).filter((field) => field.type !== "file");
+    const fileFields = (req.formData || []).filter((field) => field.type === "file");
+    if (textFields.length) {
+      lines.push("data = {");
+      for (const field of textFields) lines.push(`    ${pyString(field.key)}: ${pyString(field.value)},`);
+      lines.push("}");
+      args.push("data=data");
+    }
+    if (fileFields.length) {
+      lines.push("# Close the files after the call.");
+      lines.push("files = {");
+      for (const field of fileFields) {
+        lines.push(`    ${pyString(field.key)}: open(${pyString(field.fileName)}, "rb"),`);
+      }
+      lines.push("}");
+      args.push("files=files");
+    }
+    if (textFields.length || fileFields.length) lines.push("");
+  } else if ((req.bodyMode === "raw" || req.bodyMode === "urlencoded") && req.body) {
+    args.push(`data=${pyString(req.body)}`);
+  } else if (req.bodyMode === "file") {
+    lines.push(`# Binary file: ${req.file?.fileName || "file"} (${req.file?.contentType || "application/octet-stream"}). Close the file after the call.`);
+    args.push(`data=open(${pyString(req.file?.fileName || "file")}, "rb")`);
+  }
+  lines.push(`response = requests.request(${args.join(", ")})`);
+  lines.push("print(response.status_code)");
+  lines.push("print(response.text)");
+  return lines.join("\n");
+}
+
+function currentCodeLang() {
+  return CODE_LANGS.has(state.codeLang) ? state.codeLang : "curl";
+}
+
+function buildSnippet(item, lang = currentCodeLang()) {
+  const language = CODE_LANGS.has(lang) ? lang : "curl";
+  const req = buildRequest(item, collectVars());
+  if (language === "js") return buildJsFetch(req);
+  if (language === "python") return buildPythonRequests(req);
+  return buildCurlForRequest(req);
+}
+
 function renderCurl() {
   const output = $("#curlOutput");
   const label = $("#curlEnvLabel");
   const copy = $("#copyCurlBtn");
+  const langSelect = $("#codeLang");
   if (!output) return;
 
+  const lang = currentCodeLang();
+  if (langSelect) langSelect.value = lang;
   const env = activeEnvironment();
   if (label) label.textContent = env ? `Environment: ${env.name}` : "No environment";
 
   const gutter = $("#curlGutter");
 
   if (!state.selected) {
-    output.textContent = "Select a request to see its cURL command.";
+    output.textContent = "Select a request to see its code.";
     if (gutter) gutter.textContent = "1";
     if (copy) copy.disabled = true;
     return;
   }
-  const command = buildCurl(state.selected);
-  output.innerHTML = highlightCurl(command);
-  if (gutter) gutter.textContent = lineNumbers(command.split("\n").length);
+  const code = buildSnippet(state.selected, lang);
+  output.innerHTML = lang === "curl" ? highlightCurl(code) : highlightScript(code);
+  if (gutter) gutter.textContent = lineNumbers(code.split("\n").length);
   if (copy) copy.disabled = false;
 }
 
 async function copyCurl() {
   if (!state.selected) return;
-  const text = buildCurl(state.selected);
+  const lang = currentCodeLang();
+  const text = buildSnippet(state.selected, lang);
+  const names = { curl: "cURL command", js: "JavaScript snippet", python: "Python snippet" };
   try {
     await navigator.clipboard.writeText(text);
-    toast("cURL copied to clipboard");
+    toast(`${names[lang]} copied to clipboard`);
   } catch {
-    toast("Clipboard unavailable — select the command and copy it manually", true);
+    toast("Clipboard unavailable — select the text and copy it manually", true);
   }
 }
 
@@ -2532,7 +3148,7 @@ function createPm({ response, request, vars, runtimeVars, results, pending = [],
     sendRequest(spec, callback) {
       const run = (async () => {
         const fallbackAuth = item ? effectiveAuth(item) : null;
-        const built = buildAdHocRequest(spec, vars, fallbackAuth);
+        const built = buildAdHocRequest(spec, vars, fallbackAuth, request?.settings || null);
         if (!/^https?:\/\//i.test(built.url)) {
           throw new Error("pm.sendRequest URL must start with http:// or https://");
         }
@@ -2546,6 +3162,9 @@ function createPm({ response, request, vars, runtimeVars, results, pending = [],
             bodyMode: built.bodyMode,
             formData: built.formData,
             file: built.file,
+            timeoutMs: built.settings.timeoutMs,
+            followRedirects: built.settings.followRedirects,
+            verifySsl: built.settings.verifySsl,
           }),
         });
         return makeResponse(raw);
@@ -2615,6 +3234,7 @@ async function executeNode(node, rowVars = null) {
 
   // 2. Build and send
   const request = buildRequest(item, vars);
+  const historyRequestBody = resolveBodyForHistory(item.request?.body, vars);
   let response = null;
   let error = null;
   try {
@@ -2628,6 +3248,9 @@ async function executeNode(node, rowVars = null) {
         bodyMode: request.bodyMode,
         formData: request.formData,
         file: request.file,
+        timeoutMs: request.settings.timeoutMs,
+        followRedirects: request.settings.followRedirects,
+        verifySsl: request.settings.verifySsl,
       }),
     });
   } catch (err) {
@@ -2675,6 +3298,8 @@ async function executeNode(node, rowVars = null) {
     tests,
     logs,
   };
+  // Saved run reports call JSON.stringify; this stays out of them.
+  Object.defineProperty(result, "historyRequestBody", { value: historyRequestBody, enumerable: false });
   return result;
 }
 
@@ -2690,6 +3315,7 @@ async function sendCurrent() {
   try {
     const node = { item: state.selected, name: state.selected.name };
     const result = await executeNode(node);
+    state.lastResultItem = state.selected;
     renderResult(result);
     await recordHistory(node, result);
   } finally {
@@ -2733,6 +3359,8 @@ async function recordHistory(node, result) {
     error: result.error || "",
     headers: result.request?.headers || {},
     body: result.request?.body || "",
+    requestBody: result.historyRequestBody || null,
+    settings: requestSettings(node.item),
   };
   try {
     const saved = await api("/api/history", { method: "POST", body: JSON.stringify(entry) });
@@ -2800,14 +3428,23 @@ async function openHistoryEntry(entry) {
     toast("Pick a collection first to reopen this request", true);
     return;
   }
+  const request = {
+    method: entry.method || "GET",
+    header: Object.entries(entry.headers || {}).map(([key, value]) => ({ key, value })),
+    url: { raw: entry.url || "" },
+  };
+  if (entry.settings && typeof entry.settings === "object") {
+    request.settings = normalizeRequestSettings(entry.settings);
+  }
+  const savedBody = entry.requestBody && typeof entry.requestBody === "object" ? entry.requestBody : null;
+  if (savedBody?.mode) {
+    if (savedBody.mode !== "none") request.body = JSON.parse(JSON.stringify(savedBody));
+  } else if (entry.body) {
+    request.body = { mode: "raw", raw: entry.body };
+  }
   const item = {
     name: entry.name || "Request",
-    request: {
-      method: entry.method || "GET",
-      header: Object.entries(entry.headers || {}).map(([key, value]) => ({ key, value })),
-      body: { mode: "raw", raw: entry.body || "" },
-      url: { raw: entry.url || "" },
-    },
+    request,
   };
   if (!Array.isArray(state.activeCollection.raw.item)) state.activeCollection.raw.item = [];
   state.activeCollection.raw.item.push(item);
@@ -2874,6 +3511,55 @@ function rowVarsFrom(dataset, row) {
   return vars;
 }
 
+/* Saved test matrix for one collection and dataset, if any. */
+function matrixForRun(collectionId, datasetId) {
+  if (!collectionId || !datasetId) return null;
+  return state.matrices.find((matrix) => matrix.collectionId === collectionId && matrix.datasetId === datasetId) || null;
+}
+
+function matrixCellFor(matrix, node, rowIndex) {
+  if (!matrix || !node || rowIndex === null || rowIndex === undefined) return "";
+  const key = `${(node.path || [node.name || "Request"]).join(" / ")}::${rowIndex}`;
+  return String((matrix.cells || {})[key] ?? "").trim();
+}
+
+/* Check one matrix cell against a response. A 3-digit number checks the status
+   code. Other text must appear in the response body. Empty cells do nothing. */
+function matrixCheck(cell, result) {
+  const expected = String(cell ?? "").trim();
+  if (!expected) return null;
+  const failed = Boolean(result?.error) || result?.status === null || result?.status === undefined;
+  if (/^\d{3}$/.test(expected)) {
+    const want = Number(expected);
+    if (failed) {
+      return {
+        name: `Matrix: status ${expected}`,
+        passed: false,
+        error: result?.error || `no response (expected status ${expected})`,
+      };
+    }
+    const ok = Number(result.status) === want;
+    return {
+      name: `Matrix: status ${expected}`,
+      passed: ok,
+      error: ok ? null : `expected status ${expected} but got ${result.status}`,
+    };
+  }
+  if (failed) {
+    return {
+      name: `Matrix: body includes "${expected}"`,
+      passed: false,
+      error: result?.error || "no response",
+    };
+  }
+  const ok = String(result?.body ?? "").includes(expected);
+  return {
+    name: `Matrix: body includes "${expected}"`,
+    passed: ok,
+    error: ok ? null : `expected body to include "${expected}"`,
+  };
+}
+
 /* Cases for the picked requests: repeat count, then dataset rows (if any).
    Without a dataset a repeat makes one case; with a dataset each repeat runs all rows. */
 function runnerCases() {
@@ -2886,10 +3572,13 @@ function runnerCases() {
       const repeatNumber = repeat > 1 ? r : null;
       if (dataset) {
         (dataset.rows || []).forEach((row, rowIndex) => {
+          const matrix = matrixForRun(state.activeCollection?.id, dataset.id);
           cases.push({
             node,
             repeatNumber,
             rowNumber: rowIndex + 1,
+            datasetId: dataset.id,
+            matrixCell: matrixCellFor(matrix, node, rowIndex),
             rowVars: { ...rowVarsFrom(dataset, row) },
           });
         });
@@ -2951,6 +3640,31 @@ function updateRunnerFooter() {
     const unit = expanded ? "case" : "request";
     runBtn.textContent = caseCount ? `Run ${caseCount} ${unit}${caseCount === 1 ? "" : "s"}` : "Run";
   }
+  updateRunnerMatrixNote();
+}
+
+/* Tell the user which saved matrix cells the runner will check. */
+function updateRunnerMatrixNote() {
+  const note = $("#runnerMatrixNote");
+  if (!note) return;
+  const found = new Map();
+  for (const index of runnerSelectedIndexes()) {
+    const dataset = runnerDatasetForNode(index);
+    if (!dataset) continue;
+    const matrix = matrixForRun(state.activeCollection?.id, dataset.id);
+    if (matrix && !found.has(matrix.id)) found.set(matrix.id, matrix);
+  }
+  const matrices = [...found.values()];
+  if (!matrices.length) {
+    note.hidden = true;
+    note.textContent = "";
+    return;
+  }
+  const cells = matrices.reduce((sum, matrix) => sum + Object.keys(matrix.cells || {}).length, 0);
+  const names = matrices.map((matrix) => `"${matrix.name}"`).join(", ");
+  note.textContent = `Test matrix ${names} applies to this run (${cells} saved cell${cells === 1 ? "" : "s"}). ` +
+    "A cell with a 3-digit number checks the status code; other text must be in the response body.";
+  note.hidden = false;
 }
 
 function renderRunnerList() {
@@ -3036,6 +3750,7 @@ async function openRunner() {
   $("#runnerSelect").hidden = false;
   $("#runnerProgress").hidden = true;
   $("#runnerLiveReport").innerHTML = "";
+  $("#runnerResultsBar").hidden = true;
   $("#runnerCurrent").innerHTML = '<p class="hint">Waiting to start…</p>';
   $("#runnerBar").style.width = "0%";
   $("#runnerProgressLabel").textContent = `0 / ${nodes.length}`;
@@ -3120,17 +3835,20 @@ function appendRunnerRow(result, index) {
   const wrap = $("#runnerLiveReport");
   if (!wrap.querySelector("table")) {
     wrap.innerHTML = `<table class="report-table">
-      <thead><tr><th>#</th><th>Request</th><th>Status</th><th>Time</th><th>Tests</th><th>Result</th></tr></thead>
+      <thead><tr><th class="expand"></th><th>#</th><th>Request</th><th>Status</th><th>Time</th><th>Tests</th><th>Result</th></tr></thead>
       <tbody></tbody></table>`;
   }
+  const resultsBar = $("#runnerResultsBar");
+  if (resultsBar) resultsBar.hidden = false;
   const total = result.tests.length;
   const passed = result.tests.filter((test) => test.passed).length;
   const good = !isFailedResult(result);
   const row = document.createElement("tr");
   row.className = "runner-row";
   row.dataset.index = String(state.runResults.length - 1);
-  row.title = "Click to see the response details";
+  row.title = "Click to see all request and response details";
   row.innerHTML = `
+    <td class="expand"><span class="row-caret">&#9656;</span></td>
     <td class="num">${index}</td>
     <td>${esc(result.path?.join(" / ") || result.name)}${caseTagHtml(result)}</td>
     <td class="num">${esc(result.error ? "Error" : result.status ?? "-")}</td>
@@ -3138,15 +3856,22 @@ function appendRunnerRow(result, index) {
     <td class="num">${total ? `${passed}/${total}` : "-"}</td>
     <td>${good ? '<span class="badge pass">passed</span>' : '<span class="badge fail">failed</span>'}</td>`;
   row.addEventListener("click", () => {
-    const result = state.runResults[Number(row.dataset.index)];
-    if (!result) return;
-    wrap.querySelectorAll(".runner-row.selected").forEach((other) => other.classList.remove("selected"));
-    row.classList.add("selected");
-    showRunnerDetail(result);
+    const detail = row.nextElementSibling;
+    if (detail) setDetailRowOpen(row, detail.hidden);
   });
+  const detail = document.createElement("tr");
+  detail.className = "runner-detail";
+  detail.hidden = true;
+  detail.innerHTML = `<td colspan="7">${renderResultDetail(result)}</td>`;
   const body = wrap.querySelector("tbody");
   body.appendChild(row);
+  body.appendChild(detail);
   wrap.scrollTop = wrap.scrollHeight;
+}
+
+/* Open or close every detail row in the runner results list. */
+function setAllRunnerDetails(open) {
+  $$("#runnerLiveReport .runner-row").forEach((row) => setDetailRowOpen(row, open));
 }
 
 const RUNNER_DELAY_DEFAULT = 250;
@@ -3203,10 +3928,12 @@ async function startRun(cases, keepVars = false) {
   state.runnerLastCases = picked;
   if (!keepVars) state.runtimeVars = {};
   state.runResults = [];
+  state.lastResultItem = null;
 
   $("#runnerSelect").hidden = true;
   $("#runnerProgress").hidden = false;
   $("#runnerLiveReport").innerHTML = "";
+  $("#runnerResultsBar").hidden = true;
   $("#runnerCurrent").innerHTML = '<p class="hint">Starting…</p>';
   setRunnerProgress(0, total);
   const runBtn = $("#runnerRunBtn");
@@ -3246,6 +3973,10 @@ async function startRun(cases, keepVars = false) {
       result.caseVars = entry.rowVars;
     }
     if (entry.repeatNumber) result.caseRepeat = entry.repeatNumber;
+    if (entry.matrixCell) {
+      const check = matrixCheck(entry.matrixCell, result);
+      if (check) result.tests.push(check);
+    }
     const finishedAt = new Date();
     result.startedAt = startedAt.toISOString();
     result.finishedAt = finishedAt.toISOString();
@@ -3315,6 +4046,8 @@ function wireRunner() {
     startRun();
   });
   $("#runnerBackBtn").addEventListener("click", backToRunnerSelect);
+  $("#runnerExpandAllBtn").addEventListener("click", () => setAllRunnerDetails(true));
+  $("#runnerCollapseAllBtn").addEventListener("click", () => setAllRunnerDetails(false));
   $("#runnerStopBtn").addEventListener("click", () => {
     if (!state.runnerRunning || state.runnerStop) return;
     state.runnerStop = true;
@@ -3353,6 +4086,151 @@ function prettyBody(text) {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 }
 
+/* ---------------- Response Body tools ---------------- */
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function responseBodyText(result = state.lastResult) {
+  if (!result) return "";
+  if (result.error) return result.error;
+  const raw = String(result.body ?? "");
+  if (state.responseRaw) return raw;
+  return prettyBody(raw);
+}
+
+function resetResponseTools() {
+  state.responseRaw = false;
+  state.responseSearch = "";
+  state.responseMatchIndex = 0;
+  state.responseMatches = 0;
+  const search = $("#respSearch");
+  if (search) search.value = "";
+}
+
+function updateResponseToolbar() {
+  const result = state.lastResult;
+  const query = state.responseSearch;
+  const total = state.responseMatches;
+  const count = $("#respSearchCount");
+  if (count) count.textContent = query ? (total ? `${state.responseMatchIndex + 1} of ${total}` : "No matches") : "";
+  const prev = $("#respPrevBtn");
+  const next = $("#respNextBtn");
+  if (prev) prev.disabled = !total;
+  if (next) next.disabled = !total;
+  const copy = $("#respCopyBtn");
+  const save = $("#respSaveBtn");
+  if (copy) copy.disabled = !result;
+  if (save) save.disabled = !result;
+  const pretty = $("#respPrettyBtn");
+  const raw = $("#respRawBtn");
+  if (pretty) pretty.classList.toggle("active", !state.responseRaw);
+  if (raw) raw.classList.toggle("active", state.responseRaw);
+}
+
+/* Wrap search matches in <mark> inside the coloured HTML. */
+function markSearchMatches(bodyEl, query) {
+  if (!query) return 0;
+  const nodes = [];
+  const walker = document.createTreeWalker(bodyEl, 4);
+  let node = walker.nextNode();
+  while (node) {
+    nodes.push(node);
+    node = walker.nextNode();
+  }
+  const full = nodes.map((entry) => entry.nodeValue || "").join("");
+  const regex = new RegExp(escapeRegExp(query), "gi");
+  const matches = [];
+  let match;
+  while ((match = regex.exec(full))) matches.push({ start: match.index, end: match.index + match[0].length });
+  if (!matches.length) return 0;
+  if (state.responseMatchIndex >= matches.length) state.responseMatchIndex = 0;
+  let offset = 0;
+  for (const textNode of nodes) {
+    const value = textNode.nodeValue || "";
+    const nodeStart = offset;
+    const nodeEnd = offset + value.length;
+    offset = nodeEnd;
+    const hits = [];
+    matches.forEach((entry, index) => {
+      const start = Math.max(entry.start, nodeStart);
+      const end = Math.min(entry.end, nodeEnd);
+      if (start < end) hits.push({ start: start - nodeStart, end: end - nodeStart, index });
+    });
+    if (!hits.length) continue;
+    const fragment = document.createDocumentFragment();
+    let pos = 0;
+    for (const hit of hits) {
+      if (hit.start > pos) fragment.appendChild(document.createTextNode(value.slice(pos, hit.start)));
+      const mark = document.createElement("mark");
+      mark.className = "search-hit" + (hit.index === state.responseMatchIndex ? " current" : "");
+      mark.textContent = value.slice(hit.start, hit.end);
+      fragment.appendChild(mark);
+      pos = hit.end;
+    }
+    if (pos < value.length) fragment.appendChild(document.createTextNode(value.slice(pos)));
+    textNode.parentNode.replaceChild(fragment, textNode);
+  }
+  return matches.length;
+}
+
+function renderResponseBody() {
+  const bodyEl = $("#responseBody");
+  if (!bodyEl) return;
+  const result = state.lastResult;
+  if (!result) {
+    state.responseMatches = 0;
+    bodyEl.textContent = "";
+    updateResponseToolbar();
+    return;
+  }
+  const text = responseBodyText(result);
+  if (state.responseRaw || result.error) bodyEl.textContent = text;
+  else bodyEl.innerHTML = highlightJson(text);
+  state.responseMatches = state.responseSearch ? markSearchMatches(bodyEl, state.responseSearch) : 0;
+  const current = bodyEl.querySelector("mark.search-hit.current");
+  if (current && typeof current.scrollIntoView === "function") {
+    current.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  updateResponseToolbar();
+}
+
+function stepResponseMatch(delta) {
+  if (!state.responseMatches) return;
+  state.responseMatchIndex = (state.responseMatchIndex + delta + state.responseMatches) % state.responseMatches;
+  renderResponseBody();
+}
+
+function responseContentType(result) {
+  const pair = (result?.headers || []).find(([key]) => String(key).toLowerCase() === "content-type");
+  return pair ? String(pair[1]) : "";
+}
+
+async function copyResponseBody() {
+  const result = state.lastResult;
+  if (!result) return;
+  try {
+    await navigator.clipboard.writeText(responseBodyText(result));
+    toast("Response body copied");
+  } catch {
+    toast("Clipboard unavailable — select the text and copy it manually", true);
+  }
+}
+
+function saveResponseBody() {
+  const result = state.lastResult;
+  if (!result) return;
+  const type = responseContentType(result);
+  const lower = type.toLowerCase();
+  let ext = ".txt";
+  if (lower.includes("json")) ext = ".json";
+  else if (lower.includes("html")) ext = ".html";
+  else if (lower.includes("xml")) ext = ".xml";
+  else if (lower.includes("javascript")) ext = ".js";
+  else if (lower.includes("css")) ext = ".css";
+  download(`response${ext}`, responseBodyText(result), type || "text/plain");
+}
+
 function renderResult(result) {
   state.lastResult = result;
   const chip = $("#statusChip");
@@ -3366,15 +4244,15 @@ function renderResult(result) {
   $("#timeLabel").textContent = `${result.timeMs} ms`;
   $("#sizeLabel").textContent = formatBytes(result.size);
 
-  const bodyEl = $("#responseBody");
-  if (result.error) bodyEl.textContent = result.error;
-  else bodyEl.innerHTML = highlightJson(prettyBody(result.body));
+  resetResponseTools();
+  renderResponseBody();
   $("#responseHeaders").innerHTML = renderHeaderTable(result.headers);
   $("#testResults").innerHTML = renderTestList(result.tests);
   $("#consoleLogs").textContent = result.logs.length ? result.logs.join("\n") : "(no logs)";
 
   activateResponseTab(result.tests.length ? "tests" : "body");
   $("#exportReportBtn").disabled = false;
+  updateSaveExampleButton();
 }
 
 function renderHeaderTable(headers) {
@@ -3395,7 +4273,7 @@ function renderTestList(tests) {
 }
 
 function activateResponseTab(name) {
-  const map = { body: "#responseBody", headers: "#responseHeaders", tests: "#testResults", logs: "#consoleLogs" };
+  const map = { body: "#responseBodyPanel", headers: "#responseHeaders", tests: "#testResults", logs: "#consoleLogs" };
   $$("#responseTabs .tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.rtab === name));
   Object.entries(map).forEach(([key, selector]) => {
     $(selector).classList.toggle("active", key === name);
@@ -3480,6 +4358,17 @@ function renderResultDetail(result) {
     </div>`;
 }
 
+/* Open or close the detail row below a report or runner row. */
+function setDetailRowOpen(row, open) {
+  const detail = row.nextElementSibling;
+  if (!detail) return;
+  if (!detail.classList.contains("report-detail") && !detail.classList.contains("runner-detail")) return;
+  detail.hidden = !open;
+  row.classList.toggle("open", open);
+  const caret = row.querySelector(".row-caret");
+  if (caret) caret.innerHTML = open ? "&#9662;" : "&#9656;";
+}
+
 function renderReport(results) {
   const summary = summarize(results);
   $("#reportSummary").innerHTML = `
@@ -3515,10 +4404,7 @@ function renderReport(results) {
     const toggle = () => {
       const detail = row.nextElementSibling;
       if (!detail) return;
-      const open = detail.hidden;
-      detail.hidden = !open;
-      row.classList.toggle("open", open);
-      row.querySelector(".row-caret").innerHTML = open ? "&#9662;" : "&#9656;";
+      setDetailRowOpen(row, detail.hidden);
     };
     row.addEventListener("click", toggle);
     row.addEventListener("keydown", (event) => {
@@ -3582,8 +4468,9 @@ function renderReportList() {
       const when = new Date(report.at);
       const clock = when.toLocaleTimeString([], { hour12: false });
       const active = state.reportView?.id === report.id ? " active" : "";
-      html += `<button class="dataset-item${active}" type="button" data-report="${esc(report.id)}" title="${esc(when.toLocaleString())}">
-        <span>${esc(report.collectionName || "Collection")} · ${esc(clock)}</span>
+      const label = `${report.collectionName || "Collection"} · ${clock}`;
+      html += `<button class="dataset-item${active}" type="button" data-report="${esc(report.id)}" title="${esc(`${label} — ${when.toLocaleString()}`)}">
+        <span>${esc(label)}</span>
         <span class="count">${report.summary?.total ?? 0}</span>
       </button>`;
     }
@@ -3704,31 +4591,46 @@ function exportResultDetail(result) {
     ${logs ? `<h4>Logs</h4><pre>${esc(logs)}</pre>` : ""}`;
 }
 
-function exportHtml() {
-  const results = reportResults();
-  if (!results.length) return;
+/* Build the exported HTML report. Every request has a details block
+   with all request and response details, and Expand / Collapse all buttons. */
+function buildReportHtml(results, when = new Date()) {
   const summary = summarize(results);
   const rows = results.map((result) => {
     const total = result.tests.length;
     const passCount = result.tests.filter((test) => test.passed).length;
     const status = result.error ? "ERROR" : result.status;
-    return `<section class="req">
-      <h3>${esc(result.method)} ${esc(result.url)} <span class="${result.error || passCount !== total ? "fail" : "pass"}">${esc(status ?? "-")} · ${result.timeMs} ms · ${formatBytes(result.size)}</span></h3>
-      <p class="path">${esc(result.path?.join(" / ") || result.name)}${caseSummaryText(result) ? ` · ${esc(caseSummaryText(result))}` : ""}</p>
-      ${exportResultDetail(result)}
-    </section>`;
+    const cls = result.error || passCount !== total ? "fail" : "pass";
+    const path = esc(result.path?.join(" / ") || result.name || "");
+    return `<details class="req" open>
+      <summary>
+        <span class="req-title">${esc(result.method)} ${esc(result.url)}</span>
+        <span class="req-status ${cls}">${esc(status ?? "-")} · ${result.timeMs} ms · ${formatBytes(result.size)}</span>
+        <span class="path">${path}${caseSummaryText(result) ? ` · ${esc(caseSummaryText(result))}` : ""}</span>
+      </summary>
+      <div class="req-body">${exportResultDetail(result)}</div>
+    </details>`;
   }).join("");
 
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>API test report</title>
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>API test report</title>
   <style>
     body{font-family:system-ui,sans-serif;background:#12141a;color:#e6e8ee;padding:32px;max-width:960px;margin:auto}
-    h1{margin:0 0 4px}.meta{color:#8b93a7;margin-bottom:24px}
-    .cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:24px}
+    h1{margin:0 0 4px}.meta{color:#8b93a7;margin-bottom:16px}
+    .cards{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}
     .card{background:#1f232d;border:1px solid #2a2f3a;border-radius:8px;padding:12px 16px;min-width:110px}
     .card b{display:block;font-size:22px}.card span{color:#8b93a7;font-size:11px;text-transform:uppercase}
     .pass{color:#3fb950}.fail{color:#f85149}
-    .req{border-top:1px solid #2a2f3a;padding:14px 0}.req h3{margin:0;font-size:14px;display:flex;gap:10px;flex-wrap:wrap}
-    .req h3 span{font-weight:400;font-size:12px}.path{color:#8b93a7;font-size:12px;margin:4px 0}
+    .toolbar{display:flex;gap:8px;margin-bottom:16px}
+    .toolbar button{background:#1f232d;color:#e6e8ee;border:1px solid #2a2f3a;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px}
+    .toolbar button:hover{background:#2a2f3a}
+    .req{border-top:1px solid #2a2f3a}
+    .req>summary{cursor:pointer;padding:14px 0;display:flex;gap:10px;flex-wrap:wrap;align-items:baseline;list-style:none}
+    .req>summary::-webkit-details-marker{display:none}
+    .req>summary::before{content:"\\25B8";color:#8b93a7;font-size:11px}
+    .req[open]>summary::before{content:"\\25BE"}
+    .req-title{font-size:14px;font-weight:600}
+    .req-status{font-size:12px;font-weight:400}
+    .req-body{padding:0 0 14px 14px}
+    .path{color:#8b93a7;font-size:12px;margin:4px 0}
     ul{padding-left:18px;font-size:13px}.err{color:#f85149;font-size:12px;white-space:pre-wrap}
     pre{background:#0e1016;padding:10px;border-radius:6px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-word}
     h4{margin:14px 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8b93a7}
@@ -3737,7 +4639,7 @@ function exportHtml() {
     td:first-child{color:#79c0ff;width:32%}
   </style></head><body>
   <h1>API test report</h1>
-  <div class="meta">${new Date().toLocaleString()}</div>
+  <div class="meta">${when.toLocaleString()}</div>
   <div class="cards">
     <div class="card"><b>${summary.total}</b><span>Requests</span></div>
     <div class="card"><b class="pass">${summary.passed}</b><span>Tests passed</span></div>
@@ -3745,10 +4647,23 @@ function exportHtml() {
     <div class="card"><b>${summary.errors}</b><span>Request errors</span></div>
     <div class="card"><b>${summary.duration} ms</b><span>Total time</span></div>
   </div>
+  <div class="toolbar">
+    <button type="button" onclick="setAllReports(true)">Expand all</button>
+    <button type="button" onclick="setAllReports(false)">Collapse all</button>
+  </div>
   ${rows}
+  <script>
+    function setAllReports(open) {
+      document.querySelectorAll("details.req").forEach(function (item) { item.open = open; });
+    }
+  </script>
   </body></html>`;
+}
 
-  download("postman-report.html", html, "text/html");
+function exportHtml() {
+  const results = reportResults();
+  if (!results.length) return;
+  download("postman-report.html", buildReportHtml(results), "text/html");
 }
 
 /* ------------------------------------------------------------------ */
@@ -4666,7 +5581,67 @@ function wireTabs() {
   });
 }
 
+function wireResponseTools() {
+  $("#respPrettyBtn").addEventListener("click", () => {
+    state.responseRaw = false;
+    renderResponseBody();
+  });
+  $("#respRawBtn").addEventListener("click", () => {
+    state.responseRaw = true;
+    renderResponseBody();
+  });
+  $("#respSearch").addEventListener("input", () => {
+    state.responseSearch = $("#respSearch").value;
+    state.responseMatchIndex = 0;
+    renderResponseBody();
+  });
+  $("#respSearch").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    stepResponseMatch(event.shiftKey ? -1 : 1);
+  });
+  $("#respPrevBtn").addEventListener("click", () => stepResponseMatch(-1));
+  $("#respNextBtn").addEventListener("click", () => stepResponseMatch(1));
+  $("#respCopyBtn").addEventListener("click", copyResponseBody);
+  $("#respSaveBtn").addEventListener("click", saveResponseBody);
+}
+
 function wireEditor() {
+  $("#saveExampleBtn").addEventListener("click", saveExampleFromResponse);
+  $("#addScopeVarBtn").addEventListener("click", () => {
+    addScopeVarRow();
+    const rows = $$("#scopeVarRows .scope-var-row");
+    rows[rows.length - 1]?.querySelector(".e-key")?.focus();
+  });
+  $("#reqTimeout").addEventListener("input", () => {
+    if (!state.selected) return;
+    const value = Number($("#reqTimeout").value);
+    if (!Number.isFinite(value) || value < 100 || value > 300000) return;
+    writeRequestSettings({ timeoutMs: Math.round(value) });
+  });
+  $("#reqTimeout").addEventListener("change", () => {
+    if (!state.selected) return;
+    const value = Number($("#reqTimeout").value);
+    if (!Number.isFinite(value) || value < 100 || value > 300000) {
+      toast("Timeout must be from 100 to 300000 ms", true);
+      renderRequestSettings(state.selected);
+      return;
+    }
+    writeRequestSettings({ timeoutMs: Math.round(value) });
+    renderRequestSettings(state.selected);
+  });
+  $("#reqFollowRedirects").addEventListener("change", () => {
+    writeRequestSettings({ followRedirects: $("#reqFollowRedirects").checked });
+  });
+  $("#reqVerifySsl").addEventListener("change", () => {
+    writeRequestSettings({ verifySsl: $("#reqVerifySsl").checked });
+  });
+  $("#codeLang").addEventListener("change", () => {
+    const value = $("#codeLang").value;
+    state.codeLang = CODE_LANGS.has(value) ? value : "curl";
+    try { localStorage.setItem("mp-code-lang", state.codeLang); } catch { /* storage unavailable */ }
+    renderCurl();
+  });
   $("#methodSelect").addEventListener("change", () => {
     if (!state.selected) return;
     state.selected.request.method = $("#methodSelect").value;
@@ -4954,8 +5929,13 @@ function wireShortcuts() {
 }
 
 function init() {
+  try {
+    const savedLang = localStorage.getItem("mp-code-lang");
+    if (CODE_LANGS.has(savedLang)) state.codeLang = savedLang;
+  } catch { /* storage unavailable */ }
   wireTabs();
   wireEditor();
+  wireResponseTools();
   wireTheme();
   wireResponseSide();
   wireShortcuts();
@@ -4975,6 +5955,32 @@ function init() {
   $("#closeOtherTabsBtn").addEventListener("click", closeOtherTabs);
   $("#closeAllTabsBtn").addEventListener("click", closeAllTabs);
 
+  const tree = $("#collectionTree");
+  tree.addEventListener("dragover", (event) => {
+    if (!state.dragNode || !state.activeCollection || state.requestFilter.trim()) return;
+    if (event.target.closest(".tree-row, .folder-head")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    tree.classList.add("drop-root");
+  });
+  tree.addEventListener("dragleave", (event) => {
+    if (event.relatedTarget && tree.contains(event.relatedTarget)) return;
+    tree.classList.remove("drop-root");
+  });
+  tree.addEventListener("drop", (event) => {
+    tree.classList.remove("drop-root");
+    const dragNode = state.dragNode;
+    if (!dragNode || !state.activeCollection) return;
+    if (event.target.closest(".tree-row, .folder-head")) return;
+    event.preventDefault();
+    const name = dragNode.name || "Item";
+    const ok = moveTreeNodeToRoot(state.activeCollection.raw, dragNode);
+    finishTreeDrag();
+    if (!ok) return;
+    renderTree();
+    markDirty();
+    toast(`Moved "${name}"`);
+  });
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".row-menu-wrap")) closeRowMenus();
   });

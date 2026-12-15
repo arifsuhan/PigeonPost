@@ -101,7 +101,9 @@
           <button class="tab" data-tab="body">Body</button>
           <button class="tab" data-tab="tests">Tests</button>
           <button class="tab" data-tab="prerequest">Pre-request</button>
-          <button class="tab" data-tab="curl">cURL</button>
+          <button class="tab" data-tab="settings">Settings</button>
+          <button class="tab" data-tab="examples">Examples</button>
+          <button class="tab" data-tab="curl">Code</button>
         </div>
 
         <div class="tab-panels">
@@ -213,14 +215,47 @@
             </div>
           </div>
 
+          <div class="tab-panel" data-panel="settings">
+            <p class="hint settings-hint">These options apply to Send, Run collection and pm.sendRequest for this request.</p>
+            <div class="request-settings">
+              <label class="field request-setting-field">
+                <span class="field-label">Timeout (ms)</span>
+                <input id="reqTimeout" type="number" min="100" max="300000" step="100" value="30000" />
+              </label>
+              <label class="setting-check">
+                <input id="reqFollowRedirects" type="checkbox" checked />
+                <span>Follow redirects</span>
+              </label>
+              <label class="setting-check">
+                <input id="reqVerifySsl" type="checkbox" checked />
+                <span>Verify SSL</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="tab-panel" data-panel="examples">
+            <p class="hint examples-hint">Saved responses for this request. Send the request, then press <b>Save example</b> above the response.</p>
+            <div id="examplesWrap" class="examples-wrap"></div>
+          </div>
+
           <div class="tab-panel" data-panel="curl">
             <div class="curl-head">
-              <span id="curlEnvLabel" class="meta">No environment</span>
+              <div class="curl-head-left">
+                <label class="body-type-field">
+                  <span class="field-label">Language</span>
+                  <select id="codeLang">
+                    <option value="curl">cURL</option>
+                    <option value="js">JavaScript (fetch)</option>
+                    <option value="python">Python (requests)</option>
+                  </select>
+                </label>
+                <span id="curlEnvLabel" class="meta">No environment</span>
+              </div>
               <button id="copyCurlBtn" class="btn small ghost">Copy</button>
             </div>
             <div class="curl-wrap">
               <div id="curlGutter" class="line-gutter" aria-hidden="true"></div>
-              <pre id="curlOutput" class="curl-output">Select a request to see its cURL command.</pre>
+              <pre id="curlOutput" class="curl-output">Select a request to see its code.</pre>
             </div>
           </div>
         </div>
@@ -232,6 +267,7 @@
             <span id="statusChip" class="status-chip muted">No response</span>
             <span id="timeLabel" class="meta"></span>
             <span id="sizeLabel" class="meta"></span>
+            <button id="saveExampleBtn" class="btn small ghost save-example-btn" type="button" title="Save this response as an example on the request" disabled>Save example</button>
             <button id="responseLayoutBtn" class="btn small ghost response-layout-btn" type="button" title="Move the response to the right side" aria-label="Move the response to the right side">Right</button>
           </div>
           <div class="tabs" id="responseTabs">
@@ -243,7 +279,22 @@
         </div>
 
         <div class="response-panels">
-          <pre id="responseBody" class="output"></pre>
+          <div id="responseBodyPanel" class="response-body-panel active">
+            <div class="response-tools">
+              <div class="resp-toggle">
+                <button id="respPrettyBtn" class="btn small ghost active" type="button" title="Show pretty JSON">Pretty</button>
+                <button id="respRawBtn" class="btn small ghost" type="button" title="Show the exact response text">Raw</button>
+              </div>
+              <input id="respSearch" class="resp-search" type="search" placeholder="Search response" spellcheck="false" autocomplete="off" />
+              <span id="respSearchCount" class="meta"></span>
+              <button id="respPrevBtn" class="btn small ghost" type="button" title="Previous match">Prev</button>
+              <button id="respNextBtn" class="btn small ghost" type="button" title="Next match">Next</button>
+              <span class="resp-tools-spacer"></span>
+              <button id="respCopyBtn" class="btn small ghost" type="button">Copy</button>
+              <button id="respSaveBtn" class="btn small ghost" type="button">Save</button>
+            </div>
+            <pre id="responseBody" class="output active"></pre>
+          </div>
           <div id="responseHeaders" class="output"></div>
           <div id="testResults" class="output"></div>
           <pre id="consoleLogs" class="output"></pre>
@@ -330,6 +381,12 @@
         <span id="scopeAuthNote" class="meta"></span>
       </div>
       <div id="scopeAuthFields" class="auth-fields"></div>
+      <div id="scopeVarsSection" class="scope-vars" hidden>
+        <span class="field-label">Collection variables</span>
+        <p class="hint">Requests in this collection can use these as <code>{{name}}</code>. An environment variable with the same name wins.</p>
+        <div id="scopeVarRows" class="env-rows"></div>
+        <button id="addScopeVarBtn" class="btn small ghost" type="button">+ Add variable</button>
+      </div>
       <label class="field">
         <span class="field-label">Pre-request script</span>
         <textarea id="scopePre" class="code mini" spellcheck="false" placeholder="// runs before child requests"></textarea>
@@ -594,6 +651,7 @@
             <button id="runnerSelectAllBtn" class="btn small ghost" type="button">Select all</button>
           </div>
         </div>
+        <p id="runnerMatrixNote" class="hint runner-matrix-note" hidden></p>
         <div id="runnerList" class="runner-list"></div>
       </div>
 
@@ -601,6 +659,11 @@
         <div class="runner-bar-row">
           <div class="progress-track"><div id="runnerBar" class="progress-fill"></div></div>
           <span id="runnerProgressLabel" class="meta">0 / 0</span>
+        </div>
+        <div id="runnerResultsBar" class="runner-results-bar" hidden>
+          <span class="field-label">Results</span>
+          <button id="runnerExpandAllBtn" class="btn small ghost" type="button" title="Open all request and response details">Expand all</button>
+          <button id="runnerCollapseAllBtn" class="btn small ghost" type="button" title="Close all request and response details">Collapse all</button>
         </div>
         <div id="runnerLiveReport" class="report-table-wrap runner-report"></div>
         <h4 id="runnerSub" class="runner-sub">Current request</h4>

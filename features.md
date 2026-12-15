@@ -9,13 +9,14 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
 - **Import** Postman collections in v2.0 or v2.1 JSON format, by file picker or JSON payload.
 - **Create** an empty collection with **+ Collection**.
 - **Rename** a collection with ✎, and **delete** it with ✕ in the sidebar.
-- **Folders** nest to any depth. Add a folder with **+ Folder** or the **+** on a folder row. Click a folder to collapse or expand it.
+- **Folders** nest to any depth. Add a folder with **+ Folder** or the **+** on a folder row. Click a folder to collapse or expand it. Use **Expand all** / **Collapse all** above the tree to open or close every folder in the collection.
 - **Requests** live in folders or at the root. Each request row has a **⋯** menu:
   - **Move to folder…**
   - **Rename request**
   - **Duplicate request**
   - **Delete request**
   - Folders also have **Delete folder**.
+- **Drag and drop:** drag a request or folder row to change its order or its folder. Drop on the top or bottom edge of a row to put it before or after that row. Drop on the middle of a folder row, or on the open space of a folder, to put it inside the folder. Drop on empty tree space to put it at the end of the collection. A folder cannot go into itself or into its own folders. Drag is off while the **Find a request** filter is set.
 - **Create a request** with **+ Request**. Type the method, URL, headers and body in the form, or switch to **Import cURL** and paste a `curl` command.
 - **Export** one or more collections and environments as Postman JSON files from **More → Export…**.
 - **Find a request:** type in the **Find a request** box above the tree. Only requests with a matching name show. Folders with no match hide. Collapsed folders open while the filter is set. The filter clears when you switch collection.
@@ -23,7 +24,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
 ## 2. Request Editor
 
 - Methods: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`.
-- **Tabs:** Headers, Params, Auth, Body, Tests, Pre-request, cURL.
+- **Tabs:** Headers, Params, Auth, Body, Tests, Pre-request, Settings, Code.
 - **Headers:** one row per header. Add rows with **+ Add header**.
 - **Params:** query parameters use rows with a tick box, key and value. Ticked rows are sent. Unticked rows stay in the request but are not sent. The table and the URL query string stay in sync as you edit either one. `{{variables}}` work in keys and values.
 - **Auth:** pick a type in the **Auth** tab:
@@ -34,6 +35,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **API key** — sends a key and value in a header or in the URL query.
   - **OAuth 2 token** — sends a saved access token as `Authorization: Bearer <token>`.
   Values can use `{{variables}}`. The same auth applies to **Send**, **Run collection**, the **cURL** tab, `pm.sendRequest` and the request saved to **History**. Imported request auth shows in this tab and can be edited.
+- **Collection variables:** open **Settings** above the tree. The collection editor has a **Collection variables** list of name/value rows. Use a name in a request as `{{name}}`. An environment variable with the same name wins. The values apply to Send, Run collection, the Code tab and scripts.
 - **Collection and folder auth/scripts:** open **Settings** above the tree, or **Folder settings…** in a folder's **⋯** menu. Each collection and folder can have auth, a Pre-request script and a Tests script. Requests inside inherit them:
   - Auth: a request setting wins; a folder setting wins over the collection; a request or folder with **No auth** turns inherited auth off.
   - Pre-request scripts run in order: collection, then folders from outer to inner, then the request.
@@ -46,7 +48,13 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **Binary file** — send one file as the raw body.
   The same body types work in **Send**, **Run collection**, the **cURL** tab, reports and history. The proxy sends multipart bodies with the correct boundary and sets default content types.
 - **Variables:** `{{name}}` placeholders are coloured in the URL and the body. They are resolved when the request is sent.
-- **cURL tab:** shows a ready-to-run `curl` command with the active environment applied. **Copy** puts it on the clipboard.
+- **Settings tab:** sets the request options:
+  - **Timeout (ms)** — 100 to 300000, default 30000.
+  - **Follow redirects** — on by default. Turn it off to get the 3xx response itself.
+  - **Verify SSL** — on by default. Turn it off to accept self-signed certificates.
+  They are saved with the request, so they stay after reload, export and import. They apply to **Send**, **Run collection**, `pm.sendRequest` and history copies.
+- **Examples tab:** saved responses for the open request. Press **Save example** above the response to copy the current response onto the request, then give it a name. Each example shows its status, time, date and body, with a **Headers** list you can open. **Delete** removes the example. Examples save with the collection and stay with the request after reload, export, import and **Duplicate request**. You can save an example only for a response from the open request.
+- **Code tab:** pick **cURL**, **JavaScript (fetch)** or **Python (requests)**. The snippet shows the request with the active environment, request options, auth, headers and body resolved. **Copy** puts it on the clipboard. For form-data and binary bodies, the snippet includes the fields and notes for file data.
 - **Line numbers** show in Headers, Body, Tests, Pre-request and cURL. Long lines scroll sideways.
 - **Full screen** opens the Tests or Pre-request editor in full screen. Press `Esc` or **Exit full screen** to go back.
 - **Insert starter tests** adds a starter test script. New requests get one automatically.
@@ -96,13 +104,18 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - The backend proxy (`/api/execute`):
   - accepts only `http://` and `https://` URLs,
   - follows redirects,
-  - uses a 10 second connect timeout and a 30 second read timeout,
+  - uses the request **Timeout (ms)** option for the read timeout (default 30000 ms) and a connect timeout of up to 10 seconds,
+  - follows redirects and checks SSL unless the request **Settings** turn them off,
   - strips line breaks and surrounding spaces from header values.
 - Request auth from the **Auth** tab, or inherited from a collection or folder, is applied to requests: Bearer token, Basic auth, API key (in header or query), and OAuth 2 access token.
 - Request bodies can be raw text, x-www-form-urlencoded, multipart form-data with file uploads, or a binary file. The proxy sends multipart bodies with the correct boundary.
 - The response pane shows:
   - status chip with status text, time in ms, and response size,
   - **Body** (JSON auto-prettified with colours),
+    - **Pretty** / **Raw** toggles the pretty JSON view and the exact response text.
+    - **Search** finds matches in the shown text, with a count and **Prev** / **Next**.
+    - **Copy** copies the shown body text. **Save** downloads it as a file with a matching extension.
+    - The tools reset when a new response arrives.
   - **Headers**,
   - **Test results**,
   - **Logs**.
@@ -111,6 +124,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 ## 6. Collection Runner and Reports
 
 - **Run collection** opens a window with every request in the active collection, all ticked. Untick requests you do not want, or use **Select all** / **Clear all**.
+- **Matrix checks:** when a saved test matrix links the active collection to a dataset used in the run, the window shows a note. For each dataset row, the runner checks the matching matrix cell and adds the result as a test. A cell with a 3-digit number (for example `200`) checks the status code. Any other text must appear in the response body. Empty cells do nothing. A failed check counts as a failed test, so it shows in the report and in **Retry failed**.
 - **Dataset use:** choose how the run uses saved datasets:
   - **No dataset** (default) — each request runs once per repeat.
   - **Same dataset for all** — pick one dataset in the **Dataset** list. Each ticked request runs once per dataset row.
@@ -121,7 +135,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - **Delay (ms)** sets the wait time between requests. The default is 250 ms. The range is 0 to 5000 ms. There is no wait before the first request or after the last one.
 - Press **Run N requests** (or **Run N cases** with a dataset). The window shows:
   - a progress bar with a count,
-  - a live report table,
+  - a live report table. Click a request row to expand all its request and response details (tests, request, headers, body and logs). Use **Expand all** / **Collapse all** to open or close every row,
   - the current request's response, with start and finish times.
 - Each request run is one case. With a dataset, a `Row N` tag names the dataset row. With **Times** above 1, a `Repeat N` tag names the repeat. Click the row to see the row values in the request details.
 - **Stop** ends the run after the request in progress. The current request finishes. The next request does not start. The progress line adds **stopped**, and the results so far stay.
@@ -131,7 +145,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - The run summary shows totals: requests, tests passed, tests failed, request errors and total time.
 - Each finished collection run is saved to `data/reports.json`. The newest 10 runs are kept. Stopped runs and retry runs are saved too.
 - **Export report** opens the report window. The left column lists **Latest** and the saved runs, newest first. Click a run to show it, then click a request row to expand its tests, request, response headers, response body and logs. After a page reload, the report window shows the newest saved run until you send or run again.
-- **Export JSON**, **Export HTML** and **Export CSV** save the report on screen (the live result or the selected saved run). CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error.
+- **Export JSON**, **Export HTML** and **Export CSV** save the report on screen (the live result or the selected saved run). CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error. The HTML report has one collapsible block per request with all request and response details, open by default, plus **Expand all** / **Collapse all** buttons.
 
 ## 7. Test Data
 
@@ -153,6 +167,7 @@ Open **More → Test matrix**. A matrix links one collection to one dataset:
 - Each request in the collection becomes a row.
 - Each dataset row becomes a case column.
 - Each cell is free text: expected status, a note, or a value to check.
+- **Run collection** uses the saved matrix: a cell with a 3-digit number checks the status code, and other text must appear in the response body. See **Collection Runner and Reports**.
 - **Build table** rebuilds the grid from the selected collection and dataset.
 - **Save matrix** stores the matrix in `data/testdata.json`.
 - Deleting a dataset also deletes the matrices that use it.
@@ -165,7 +180,7 @@ Open **More → History**.
 - The list keeps the last 50 requests in `data/history.json`.
 - Each row shows method, URL, request name, collection, status, time and date.
 - Click a row to open the original request in its collection.
-- If the collection or request is gone, the row makes a copy in the active collection. It copies the method, URL, headers and body. The URL has the variables resolved.
+- If the collection or request is gone, the row makes a copy in the active collection. It copies the method, URL, headers, body type, body fields and request options. Raw, x-www-form-urlencoded, form-data and binary files keep their body mode. The URL has the variables resolved.
 - **Clear history** removes all entries.
 
 ## 10. Interface and Storage

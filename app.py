@@ -416,6 +416,8 @@ def add_history():
         "error": str(payload.get("error") or ""),
         "headers": raw_headers if isinstance(raw_headers, dict) else {},
         "body": payload.get("body") if isinstance(payload.get("body"), str) else "",
+        "requestBody": payload.get("requestBody") if isinstance(payload.get("requestBody"), dict) else None,
+        "settings": payload.get("settings") if isinstance(payload.get("settings"), dict) else None,
     }
     items = load_history()
     items.insert(0, entry)
@@ -531,6 +533,19 @@ def execute():
     if body_mode not in {"none", "raw", "urlencoded", "formdata", "file"}:
         return jsonify({"error": "Unknown body mode"}), 400
 
+    timeout_ms = payload.get("timeoutMs", 30000)
+    if (
+        isinstance(timeout_ms, bool)
+        or not isinstance(timeout_ms, (int, float))
+        or not 100 <= timeout_ms <= 300000
+    ):
+        return jsonify({"error": "'timeoutMs' must be a number from 100 to 300000"}), 400
+    follow_redirects = payload.get("followRedirects", True)
+    verify_ssl = payload.get("verifySsl", True)
+    if not isinstance(follow_redirects, bool) or not isinstance(verify_ssl, bool):
+        return jsonify({"error": "'followRedirects' and 'verifySsl' must be true or false"}), 400
+    timeout_s = timeout_ms / 1000.0
+
     # HTTP header values cannot carry surrounding whitespace or line breaks;
     # exported collections often contain values like " application/json".
     clean_headers = {}
@@ -594,8 +609,9 @@ def execute():
             headers=clean_headers,
             data=data_param,
             files=files_param,
-            timeout=(10, 30),
-            allow_redirects=True,
+            timeout=(min(10.0, timeout_s), timeout_s),
+            allow_redirects=follow_redirects,
+            verify=verify_ssl,
         )
     except requests.exceptions.RequestException as exc:
         return jsonify({"error": f"Request failed: {exc}"}), 502
