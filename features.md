@@ -15,7 +15,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **Rename request**
   - **Duplicate request**
   - **Delete request**
-  - Folders also have **Delete folder**.
+  - Folders also have **Rename folder**, **Folder settings…** and **Delete folder**.
 - **Drag and drop:** drag a request or folder row to change its order or its folder. Drop on the top or bottom edge of a row to put it before or after that row. Drop on the middle of a folder row, or on the open space of a folder, to put it inside the folder. Drop on empty tree space to put it at the end of the collection. A folder cannot go into itself or into its own folders. Drag is off while the **Find a request** filter is set.
 - **Create a request** with **+ Request**. Type the method, URL, headers and body in the form, or switch to **Import cURL** and paste a `curl` command.
 - **Export** one or more collections and environments as Postman JSON files from **More → Export…**.
@@ -35,7 +35,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **API key** — sends a key and value in a header or in the URL query.
   - **OAuth 2 token** — sends a saved access token as `Authorization: Bearer <token>`.
   Values can use `{{variables}}`. The same auth applies to **Send**, **Run collection**, the **cURL** tab, `pm.sendRequest` and the request saved to **History**. Imported request auth shows in this tab and can be edited.
-- **Collection variables:** open **Settings** above the tree. The collection editor has a **Collection variables** list of name/value rows. Use a name in a request as `{{name}}`. An environment variable with the same name wins. The values apply to Send, Run collection, the Code tab and scripts.
+- **Collection variables:** open **Settings** above the tree. The collection editor has a **Collection variables** list of name/value rows. Use a name in a request as `{{name}}`. An environment variable with the same name wins. The values apply to Send, Run collection, the Code tab and scripts. Tick **Secret** on a row to hide its value. See **Environments and Variables** for what masking does.
 - **Collection and folder auth/scripts:** open **Settings** above the tree, or **Folder settings…** in a folder's **⋯** menu. Each collection and folder can have auth, a Pre-request script and a Tests script. Requests inside inherit them:
   - Auth: a request setting wins; a folder setting wins over the collection; a request or folder with **No auth** turns inherited auth off.
   - Pre-request scripts run in order: collection, then folders from outer to inner, then the request.
@@ -54,6 +54,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **Verify SSL** — on by default. Turn it off to accept self-signed certificates.
   They are saved with the request, so they stay after reload, export and import. They apply to **Send**, **Run collection**, `pm.sendRequest` and history copies.
 - **Examples tab:** saved responses for the open request. Press **Save example** above the response to copy the current response onto the request, then give it a name. Each example shows its status, time, date and body, with a **Headers** list you can open. **Delete** removes the example. Examples save with the collection and stay with the request after reload, export, import and **Duplicate request**. You can save an example only for a response from the open request.
+- **Check Diff:** press **Diff** beside **Save example**, or open **More → Check Diff** to compare any two requests in the active collection. Each side has its own **Request** list and **Response** list. A response can be a saved example, the current response (when it belongs to that request), a response from **Run live**, or **Manual text (paste)…** to paste any text (plain text, JSON, XML) and compare it. When a side uses manual text, the window compares only the text. **Run left live** / **Run right live** sends that side's request and adds its response to the list; run it again to compare two live responses. The window compares the request (method, URL, headers and body) and the response (status, headers and body). JSON bodies are pretty-printed first. Removed lines are red on the left, added lines are green on the right. **⇄ Swap sides** exchanges the two sides. Secret values are masked with `[secret]`.
 - **Code tab:** pick **cURL**, **JavaScript (fetch)** or **Python (requests)**. The snippet shows the request with the active environment, request options, auth, headers and body resolved. **Copy** puts it on the clipboard. For form-data and binary bodies, the snippet includes the fields and notes for file data.
 - **Line numbers** show in Headers, Body, Tests, Pre-request and cURL. Long lines scroll sideways.
 - **Full screen** opens the Tests or Pre-request editor in full screen. Press `Esc` or **Exit full screen** to go back.
@@ -64,6 +65,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
 ## 3. Environments and Variables
 
 - Create, edit and delete named environments with key/value rows.
+- **Secret variables:** tick **Secret** on an environment or collection variable row. The value shows as a password field in the editor. In exports the value is empty and the type is `secret`. In history, reports (window, saved runs and JSON, HTML, CSV exports) and the live runner report, the value is replaced by `[secret]`. Values shorter than 3 characters are not masked. Imported Postman environment or collection variables with type `secret` get the same flag.
 - Choose the active environment in the **Environment** dropdown. **Edit** opens the editor.
 - **Collections** can also define variables. When names clash, the order is: runtime values → dataset row (in a collection run) → environment → collection.
 - **Runtime variables:** a test script or pre-request script can set a value that later requests in the same run use, for example `pm.environment.set("userId", pm.response.json().id)`.
@@ -136,7 +138,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - Press **Run N requests** (or **Run N cases** with a dataset). The window shows:
   - a progress bar with a count,
   - a live report table. Click a request row to expand all its request and response details (tests, request, headers, body and logs). Use **Expand all** / **Collapse all** to open or close every row,
-  - the current request's response, with start and finish times.
+  - the current request's response while the run is active, with start and finish times. When the run ends, the current request panel hides and the result rows keep all request and response details in their expandable sections.
 - Each request run is one case. With a dataset, a `Row N` tag names the dataset row. With **Times** above 1, a `Repeat N` tag names the repeat. Click the row to see the row values in the request details.
 - **Stop** ends the run after the request in progress. The current request finishes. The next request does not start. The progress line adds **stopped**, and the results so far stay.
 - **Retry N failed** appears after a run with failed requests. A request fails when it has an error or a failed test. **Retry N failed** starts a new run with only those requests or cases. A retried dataset case keeps its row values. The live table and the report show only the retry run. Runtime variables from the last run stay.

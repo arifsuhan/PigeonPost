@@ -44,6 +44,7 @@
           <button id="testDataBtn" class="menu-item" type="button">Test data</button>
           <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
           <button id="historyBtn" class="menu-item" type="button">History</button>
+          <button id="diffMoreBtn" class="menu-item" type="button">Check Diff</button>
           <button id="exportBtn" class="menu-item" type="button">Export…</button>
         </div>
       </div>
@@ -268,6 +269,7 @@
             <span id="timeLabel" class="meta"></span>
             <span id="sizeLabel" class="meta"></span>
             <button id="saveExampleBtn" class="btn small ghost save-example-btn" type="button" title="Save this response as an example on the request" disabled>Save example</button>
+            <button id="diffResponseBtn" class="btn small ghost diff-response-btn" type="button" title="Compare the current response with a saved example" disabled>Diff</button>
             <button id="responseLayoutBtn" class="btn small ghost response-layout-btn" type="button" title="Move the response to the right side" aria-label="Move the response to the right side">Right</button>
           </div>
           <div class="tabs" id="responseTabs">
@@ -383,7 +385,7 @@
       <div id="scopeAuthFields" class="auth-fields"></div>
       <div id="scopeVarsSection" class="scope-vars" hidden>
         <span class="field-label">Collection variables</span>
-        <p class="hint">Requests in this collection can use these as <code>{{name}}</code>. An environment variable with the same name wins.</p>
+        <p class="hint">Requests in this collection can use these as <code>{{name}}</code>. An environment variable with the same name wins. Tick <b>Secret</b> to hide a value in the editor, exports, history and reports.</p>
         <div id="scopeVarRows" class="env-rows"></div>
         <button id="addScopeVarBtn" class="btn small ghost" type="button">+ Add variable</button>
       </div>
@@ -432,6 +434,7 @@
         <span class="field-label">Name</span>
         <input id="envName" type="text" placeholder="Staging" />
       </label>
+      <p class="hint">Tick <b>Secret</b> to hide a value in the editor, exports, history and reports.</p>
       <div id="envRows" class="env-rows"></div>
       <button id="addEnvVarBtn" class="btn small ghost">+ Add variable</button>
       <div class="modal-foot">
@@ -706,6 +709,60 @@
         <button id="exportHtmlBtn" class="btn ghost">Export HTML</button>
         <button id="exportCsvBtn" class="btn ghost">Export CSV</button>
         <button class="btn primary" data-close="reportModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Check Diff -->
+  <div id="diffModal" class="modal" hidden>
+    <div class="modal-card wider">
+      <div class="modal-head">
+        <h3>Check Diff</h3>
+        <button class="icon-btn" data-close="diffModal">✕</button>
+      </div>
+      <div class="diff-sides">
+        <section class="diff-side">
+          <h4>Left (old)</h4>
+          <label class="field">
+            <span class="field-label">Request</span>
+            <select id="diffLeftRequestSelect" title="Pick any request in the active collection"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Response</span>
+            <select id="diffLeftSelect" title="Pick a saved example, the current response, a live response or manual text"></select>
+          </label>
+          <label id="diffLeftManualField" class="field" hidden>
+            <span class="field-label">Manual text</span>
+            <textarea id="diffLeftManual" class="diff-manual" rows="4" placeholder="Paste any text, JSON, XML…"></textarea>
+          </label>
+          <button id="diffLeftRunBtn" class="btn small ghost" type="button" title="Send the left request and add its response">Run left live</button>
+        </section>
+        <section class="diff-side">
+          <h4>Right (new)</h4>
+          <label class="field">
+            <span class="field-label">Request</span>
+            <select id="diffRightRequestSelect" title="Pick any request in the active collection"></select>
+          </label>
+          <label class="field">
+            <span class="field-label">Response</span>
+            <select id="diffRightSelect" title="Pick a saved example, the current response, a live response or manual text"></select>
+          </label>
+          <label id="diffRightManualField" class="field" hidden>
+            <span class="field-label">Manual text</span>
+            <textarea id="diffRightManual" class="diff-manual" rows="4" placeholder="Paste any text, JSON, XML…"></textarea>
+          </label>
+          <button id="diffRightRunBtn" class="btn small ghost" type="button" title="Send the right request and add its response">Run right live</button>
+        </section>
+      </div>
+      <div class="diff-toolbar">
+        <button id="diffSwapBtn" class="btn small ghost" type="button" title="Swap the left and right sides">⇄ Swap sides</button>
+        <span id="diffRunStatus" class="meta"></span>
+      </div>
+      <p id="diffSummary" class="hint diff-summary"></p>
+      <div id="diffMeta" class="diff-meta"></div>
+      <div id="diffBody" class="diff-body-wrap"></div>
+      <div class="modal-foot">
+        <button class="btn primary" type="button" data-close="diffModal">Close</button>
       </div>
     </div>
   </div>

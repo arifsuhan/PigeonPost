@@ -60,6 +60,12 @@ const state = {
   responseMatchIndex: 0,      // current search match
   responseMatches: 0,         // total search matches
   codeLang: "curl",           // snippet language in the Code tab
+  diffLeftRequest: null,      // request picked on the left side of Check Diff
+  diffRightRequest: null,     // request picked on the right side of Check Diff
+  diffLive: new Map(),        // request item -> live responses from "Run live"
+  diffRunning: false,         // a "Run live" request is in progress
+  diffManualLeft: "",         // pasted text on the left Check Diff side
+  diffManualRight: "",        // pasted text on the right Check Diff side
 };
 
 /* ------------------------------------------------------------------ */
@@ -299,6 +305,53 @@ function collectVars(rowVars = null) {
   if (rowVars) Object.assign(vars, rowVars);
   Object.assign(vars, state.runtimeVars);
   return vars;
+}
+
+const SECRET_MASK = "[secret]";
+
+/* A variable is secret when it has secret: true, or Postman type "secret". */
+function isSecretVar(entry) {
+  return Boolean(entry && (entry.secret === true || entry.type === "secret"));
+}
+
+/* Current values of secret variables in the active collection and environment. */
+function secretValues() {
+  const keys = new Set();
+  for (const entry of state.activeCollection?.raw?.variable || []) {
+    if (entry?.key && isSecretVar(entry)) keys.add(entry.key);
+  }
+  for (const entry of activeEnvironment()?.values || []) {
+    if (entry?.key && entry.enabled !== false && isSecretVar(entry)) keys.add(entry.key);
+  }
+  if (!keys.size) return [];
+  const vars = collectVars();
+  const values = new Set();
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(vars, key)) continue;
+    const value = String(vars[key] ?? "");
+    if (value.length >= 3) values.add(value);
+  }
+  return [...values].sort((a, b) => b.length - a.length);
+}
+
+function maskText(text, secrets = secretValues()) {
+  if (typeof text !== "string" || !text || !secrets.length) return text;
+  let out = text;
+  for (const secret of secrets) out = out.split(secret).join(SECRET_MASK);
+  return out;
+}
+
+/* Deep copy with secret values replaced by the mask. */
+function maskDeep(value, secrets = secretValues()) {
+  if (!secrets.length || value === null || value === undefined) return value;
+  if (typeof value === "string") return maskText(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => maskDeep(item, secrets));
+  if (typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = maskDeep(item, secrets);
+    return out;
+  }
+  return value;
 }
 
 function resolveVars(value, vars) {
@@ -643,6 +696,7 @@ function renderFolder(folder, depth, container, path, query = "") {
   });
   head.appendChild(add);
   head.appendChild(buildItemMenu(`folder "${folder.name || "Folder"}"`, [
+    { label: "Rename folder", run: () => renameFolder(folder) },
     { label: "Folder settings\u2026", run: () => openScopeSettings(folder, `Folder: ${folder.name || "Folder"}`) },
     { label: "Delete folder", danger: true, run: () => deleteFolder(folder) },
   ]));
@@ -771,6 +825,32 @@ function renameRequest(item) {
   renderTabs();
   markDirty();
   toast(`Renamed request to "${next}"`);
+}
+
+/* Rename a folder. Collapsed folder keys use folder names, so keep them in sync. */
+function renameFolder(folder) {
+  const current = folder.name || "Folder";
+  const name = window.prompt("Rename folder", current);
+  if (name === null) return;
+  const next = name.trim();
+  if (!next || next === current) return;
+  const root = state.activeCollection?.raw?.item || [];
+  const oldPath = folderNamePath(root, folder);
+  const oldPrefix = oldPath ? oldPath.join("/") : "";
+  folder.name = next;
+  if (oldPrefix) {
+    const newPrefix = [...oldPath.slice(0, -1), next].join("/");
+    const keys = new Set();
+    for (const key of state.collapsedFolders) {
+      if (key === oldPrefix) keys.add(newPrefix);
+      else if (key.startsWith(`${oldPrefix}/`)) keys.add(newPrefix + key.slice(oldPrefix.length));
+      else keys.add(key);
+    }
+    state.collapsedFolders = keys;
+  }
+  renderTree();
+  markDirty();
+  toast(`Renamed folder to "${next}"`);
 }
 
 function duplicateRequest(item) {
@@ -1827,12 +1907,25 @@ function normalizeCollectionVars(variables) {
   for (const entry of Array.isArray(variables) ? variables : []) {
     const key = String(entry?.key ?? "").trim();
     if (!key) continue;
-    out.push({ key, value: String(entry?.value ?? "") });
+    const item = { key, value: String(entry?.value ?? "") };
+    if (isSecretVar(entry)) item.secret = true;
+    out.push(item);
   }
   return out;
 }
 
-function addScopeVarRow(key = "", value = "") {
+/* Wire the Secret tick of a variable row: the value field becomes a password field. */
+function wireSecretToggle(row, secret) {
+  const box = row.querySelector(".e-secret");
+  const valueInput = row.querySelector(".e-value");
+  box.checked = Boolean(secret);
+  valueInput.type = secret ? "password" : "text";
+  box.addEventListener("change", () => {
+    valueInput.type = box.checked ? "password" : "text";
+  });
+}
+
+function addScopeVarRow(key = "", value = "", secret = false) {
   const wrap = $("#scopeVarRows");
   if (!wrap) return;
   const row = document.createElement("div");
@@ -1840,9 +1933,11 @@ function addScopeVarRow(key = "", value = "") {
   row.innerHTML =
     '<input class="e-key" placeholder="name" spellcheck="false" />' +
     '<input class="e-value" placeholder="value" spellcheck="false" />' +
+    '<label class="secret-toggle" title="Hide this value in the editor, exports, history and reports"><input type="checkbox" class="e-secret" />Secret</label>' +
     '<button class="remove" title="Remove variable" type="button">&#10005;</button>';
   row.querySelector(".e-key").value = key;
   row.querySelector(".e-value").value = value;
+  wireSecretToggle(row, secret);
   row.querySelector(".remove").addEventListener("click", () => row.remove());
   wrap.appendChild(row);
 }
@@ -1852,15 +1947,19 @@ function renderScopeVarRows(variables) {
   if (!wrap) return;
   wrap.innerHTML = "";
   for (const entry of Array.isArray(variables) ? variables : []) {
-    addScopeVarRow(entry?.key ?? "", entry?.value ?? "");
+    addScopeVarRow(entry?.key ?? "", entry?.value ?? "", isSecretVar(entry));
   }
 }
 
 function collectScopeVarRows() {
-  return $$("#scopeVarRows .scope-var-row").map((row) => ({
-    key: row.querySelector(".e-key").value.trim(),
-    value: row.querySelector(".e-value").value,
-  }));
+  return $$("#scopeVarRows .scope-var-row").map((row) => {
+    const entry = {
+      key: row.querySelector(".e-key").value.trim(),
+      value: row.querySelector(".e-value").value,
+    };
+    if (row.querySelector(".e-secret")?.checked) entry.secret = true;
+    return entry;
+  });
 }
 
 /* Collection and folder auth/script settings. */
@@ -2435,6 +2534,7 @@ function updateSaveExampleButton() {
     state.selected && result && state.lastResultItem === state.selected &&
     !result.error && result.status !== null && result.status !== undefined
   );
+  updateDiffButton();
 }
 
 function saveExampleFromResponse() {
@@ -2465,6 +2565,7 @@ function deleteExampleFromItem(item, id) {
 }
 
 function renderExamples() {
+  updateDiffButton();
   const wrap = $("#examplesWrap");
   if (!wrap) return;
   const item = state.selected;
@@ -2517,6 +2618,556 @@ function renderExamples() {
     }
     wrap.appendChild(card);
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Check Diff                                                         */
+/* ------------------------------------------------------------------ */
+const DIFF_CURRENT_ID = "__current";
+const DIFF_MANUAL_ID = "__manual";
+const DIFF_MAX_ROWS = 1000;
+
+/* A pasted block of text that is compared instead of a response. */
+function diffManualSource(id, label, text) {
+  return {
+    id,
+    label,
+    manual: true,
+    status: null,
+    statusText: "",
+    timeMs: 0,
+    headers: [],
+    body: typeof text === "string" ? text : "",
+  };
+}
+
+/* One comparable response from a result or an example. */
+function diffSource(id, label, result) {
+  if (!result || result.error || result.status === null || result.status === undefined) return null;
+  return {
+    id,
+    label,
+    status: result.status,
+    statusText: result.statusText || "",
+    timeMs: Number(result.timeMs) || 0,
+    headers: Array.isArray(result.headers) ? result.headers : [],
+    body: typeof result.body === "string" ? result.body : "",
+  };
+}
+
+function diffCurrentResponse(item = state.selected) {
+  if (!item || !state.lastResult || state.lastResultItem !== item) return null;
+  return diffSource(DIFF_CURRENT_ID, "Current response", state.lastResult);
+}
+
+/* Live responses from "Run live" for one request, newest last. */
+function diffLiveSources(item = state.selected) {
+  if (!item) return [];
+  const list = state.diffLive.get(item);
+  return Array.isArray(list) ? list : [];
+}
+
+/* Responses that can be compared for one request: saved examples, the open
+   response when it is this request, then live responses from "Run live". */
+function diffSources(item = state.selected) {
+  const sources = [];
+  for (const example of exampleList(item)) {
+    sources.push({
+      id: example.id,
+      label: example.name || "Example",
+      status: example.status ?? null,
+      statusText: example.statusText || "",
+      timeMs: Number(example.timeMs) || 0,
+      headers: Array.isArray(example.headers) ? example.headers : [],
+      body: typeof example.body === "string" ? example.body : "",
+    });
+  }
+  const current = diffCurrentResponse(item);
+  if (current) sources.push(current);
+  sources.push(...diffLiveSources(item));
+  return sources;
+}
+
+/* All requests in the active collection with their folder path. */
+function diffRequestNodes() {
+  return flattenRequests(state.activeCollection?.raw?.item || []);
+}
+
+function updateDiffButton() {
+  const btn = $("#diffResponseBtn");
+  if (!btn) return;
+  btn.disabled = diffSources().length < 2;
+}
+
+function splitDiffLines(text) {
+  if (!text) return [];
+  return String(text).replace(/\r\n?/g, "\n").split("\n");
+}
+
+/* Pair each removed line with the next added line as one changed row. */
+function simplifyDiffRows(rows) {
+  const out = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (row.type === "del" && rows[i + 1]?.type === "add") {
+      out.push({ type: "change", left: row.left, right: rows[i + 1].right, leftNo: row.leftNo, rightNo: rows[i + 1].rightNo });
+      i += 1;
+    } else if (row.type === "add" && rows[i + 1]?.type === "del") {
+      out.push({ type: "change", left: rows[i + 1].left, right: row.right, leftNo: rows[i + 1].leftNo, rightNo: row.rightNo });
+      i += 1;
+    } else {
+      out.push(row);
+    }
+  }
+  return out;
+}
+
+/* Line diff with LCS. Very large inputs use a positional diff instead. */
+function diffLines(leftText, rightText) {
+  const a = splitDiffLines(leftText);
+  const b = splitDiffLines(rightText);
+  const n = a.length;
+  const m = b.length;
+  if (n * m > 2000000) {
+    const rows = [];
+    const max = Math.max(n, m);
+    for (let i = 0; i < max; i += 1) {
+      const l = i < n ? a[i] : null;
+      const r = i < m ? b[i] : null;
+      if (l === r) rows.push({ type: "same", left: l, right: r, leftNo: i + 1, rightNo: i + 1 });
+      else if (l === null) rows.push({ type: "add", left: null, right: r, leftNo: null, rightNo: i + 1 });
+      else if (r === null) rows.push({ type: "del", left: l, right: null, leftNo: i + 1, rightNo: null });
+      else rows.push({ type: "change", left: l, right: r, leftNo: i + 1, rightNo: i + 1 });
+    }
+    return simplifyDiffRows(rows);
+  }
+  const dp = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const raw = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      raw.push({ type: "same", left: a[i], right: b[j], leftNo: i + 1, rightNo: j + 1 });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      raw.push({ type: "del", left: a[i], right: null, leftNo: i + 1, rightNo: null });
+      i += 1;
+    } else {
+      raw.push({ type: "add", left: null, right: b[j], leftNo: null, rightNo: j + 1 });
+      j += 1;
+    }
+  }
+  while (i < n) { raw.push({ type: "del", left: a[i], right: null, leftNo: i + 1, rightNo: null }); i += 1; }
+  while (j < m) { raw.push({ type: "add", left: null, right: b[j], leftNo: null, rightNo: j + 1 }); j += 1; }
+  return simplifyDiffRows(raw);
+}
+
+function diffResponseBodies(left, right) {
+  const rows = diffLines(prettyBody(left.body || ""), prettyBody(right.body || ""));
+  const stats = { changed: 0, added: 0, removed: 0 };
+  for (const row of rows) {
+    if (row.type === "change") stats.changed += 1;
+    else if (row.type === "add") stats.added += 1;
+    else if (row.type === "del") stats.removed += 1;
+  }
+  return { rows, stats };
+}
+
+function diffHeaderMap(headers) {
+  const map = new Map();
+  for (const pair of headers || []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    map.set(String(pair[0]).toLowerCase(), { key: String(pair[0]), value: String(pair[1]) });
+  }
+  return map;
+}
+
+/* Header rows that differ: added, removed or changed values. */
+function diffHeaders(leftHeaders, rightHeaders) {
+  const a = diffHeaderMap(leftHeaders);
+  const b = diffHeaderMap(rightHeaders);
+  const keys = [...new Set([...a.keys(), ...b.keys()])].sort();
+  const rows = [];
+  for (const key of keys) {
+    const left = a.get(key);
+    const right = b.get(key);
+    if (left && right && left.value === right.value) continue;
+    if (left && right) rows.push({ type: "change", key: left.key, left: left.value, right: right.value });
+    else if (left) rows.push({ type: "removed", key: left.key, left: left.value, right: "" });
+    else rows.push({ type: "added", key: right.key, left: "", right: right.value });
+  }
+  return rows;
+}
+
+function diffStatusText(response) {
+  if (response.status === null || response.status === undefined) return "No status";
+  return `${response.status} ${response.statusText || ""}`.trim();
+}
+
+function diffRowHtml(row) {
+  const leftMark = row.type === "del" || row.type === "change" ? "- " : "  ";
+  const rightMark = row.type === "add" || row.type === "change" ? "+ " : "  ";
+  const leftText = row.left === null ? "" : leftMark + row.left;
+  const rightText = row.right === null ? "" : rightMark + row.right;
+  const leftClass = row.type === "change" || row.type === "del" ? " diff-left-changed" : "";
+  const rightClass = row.type === "change" || row.type === "add" ? " diff-right-changed" : "";
+  return `<tr class="diff-row diff-${row.type}">
+    <td class="diff-no">${row.leftNo ?? ""}</td><td class="diff-cell${leftClass}">${esc(leftText)}</td>
+    <td class="diff-no">${row.rightNo ?? ""}</td><td class="diff-cell${rightClass}">${esc(rightText)}</td>
+  </tr>`;
+}
+
+function selectedDiffResponse(id, item) {
+  const source = diffSources(item).find((entry) => entry.id === id);
+  return source ? maskDeep(source) : null;
+}
+
+/* Method, URL, headers and body that the request would send right now. */
+function diffRequestInfo(item) {
+  const req = item?.request || {};
+  let built = null;
+  try { built = buildRequest(item, collectVars()); } catch { built = null; }
+  const method = built?.method || String(req.method || "GET").toUpperCase();
+  const url = built?.url || rawUrl(req.url);
+  const headers = built ? Object.entries(built.headers || {}) : [];
+  const body = built ? String(built.previewBody || built.body || "") : "";
+  return maskDeep({ method, url, headers, body });
+}
+
+function diffHeaderTableHtml(rows, leftLabel, rightLabel) {
+  if (!rows.length) return "";
+  return `<table class="diff-headers">
+    <thead><tr><th>Header</th><th>${esc(leftLabel)}</th><th>${esc(rightLabel)}</th></tr></thead>
+    <tbody>${rows.map((row) => `<tr class="diff-${row.type}">
+      <td class="hv">${esc(row.key)}</td>
+      <td>${row.left ? esc(row.left) : '<span class="meta">—</span>'}</td>
+      <td>${row.right ? esc(row.right) : '<span class="meta">—</span>'}</td>
+    </tr>`).join("")}</tbody>
+  </table>`;
+}
+
+function diffBodyTableHtml(rows, leftLabel, rightLabel) {
+  const shown = rows.slice(0, DIFF_MAX_ROWS);
+  const truncated = rows.length > shown.length
+    ? `<p class="hint diff-truncated">Showing the first ${DIFF_MAX_ROWS} lines of ${rows.length}. The counts above cover all lines.</p>`
+    : "";
+  return `<table class="diff-table">
+    <colgroup><col style="width:44px" /><col /><col style="width:44px" /><col /></colgroup>
+    <thead><tr><th class="diff-no"></th><th>${esc(leftLabel)}</th><th class="diff-no"></th><th>${esc(rightLabel)}</th></tr></thead>
+    <tbody>${shown.map(diffRowHtml).join("")}</tbody>
+  </table>${truncated}`;
+}
+
+function diffBodyStatsHtml(stats) {
+  return `${stats.changed} changed, ${stats.added} added, ${stats.removed} removed lines`;
+}
+
+function renderDiff() {
+  const wrap = $("#diffBody");
+  const meta = $("#diffMeta");
+  const summary = $("#diffSummary");
+  if (!wrap || !meta || !summary) return;
+  const leftItem = state.diffLeftRequest || state.selected;
+  const rightItem = state.diffRightRequest || leftItem;
+  const leftSel = $("#diffLeftSelect");
+  const rightSel = $("#diffRightSelect");
+  const leftValue = leftSel?.value || "";
+  const rightValue = rightSel?.value || "";
+  const leftManual = leftValue === DIFF_MANUAL_ID;
+  const rightManual = rightValue === DIFF_MANUAL_ID;
+  const left = leftManual
+    ? diffManualSource(DIFF_MANUAL_ID, "Manual text", state.diffManualLeft)
+    : (leftValue ? selectedDiffResponse(leftValue, leftItem) : null);
+  const right = rightManual
+    ? diffManualSource(DIFF_MANUAL_ID, "Manual text", state.diffManualRight)
+    : (rightValue ? selectedDiffResponse(rightValue, rightItem) : null);
+  if (!left || !right) {
+    const which = !left && !right ? "both sides" : (!left ? "the left side" : "the right side");
+    wrap.innerHTML = `<p class="empty">No response for ${which}. Pick a saved example or current response, press <b>Run … live</b>, or pick <b>Manual text</b> and paste text.</p>`;
+    meta.innerHTML = "";
+    summary.textContent = "";
+    return;
+  }
+
+  /* Manual text: compare only the pasted text on both sides. */
+  if (leftManual || rightManual) {
+    const manualDiff = diffResponseBodies(left, right);
+    const manualStats = manualDiff.stats;
+    const manualChanged = manualStats.changed + manualStats.added + manualStats.removed > 0;
+    const leftLabel = leftManual ? "Manual text" : left.label;
+    const rightLabel = rightManual ? "Manual text" : right.label;
+    summary.textContent = manualChanged
+      ? `Text: ${diffBodyStatsHtml(manualStats)}`
+      : (manualDiff.rows.length ? "Texts are identical" : "Both sides are empty");
+    meta.innerHTML = `<div class="diff-line"><span class="field-label">Compare</span><span class="meta">${esc(leftLabel)} → ${esc(rightLabel)}</span><span class="meta">${manualChanged ? "changed" : "same"}</span></div>`;
+    if (!manualChanged) {
+      wrap.innerHTML = manualDiff.rows.length
+        ? `<p class="diff-same">Texts are identical (${manualDiff.rows.length} line${manualDiff.rows.length === 1 ? "" : "s"}).</p>`
+        : '<p class="empty">Both sides are empty.</p>';
+      return;
+    }
+    wrap.innerHTML = diffBodyTableHtml(manualDiff.rows, `Left: ${leftLabel}`, `Right: ${rightLabel}`);
+    return;
+  }
+
+  const leftReq = diffRequestInfo(leftItem);
+  const rightReq = diffRequestInfo(rightItem);
+  const methodChanged = leftReq.method !== rightReq.method;
+  const urlChanged = leftReq.url !== rightReq.url;
+  const reqHeaderRows = diffHeaders(leftReq.headers, rightReq.headers);
+  const reqBodyDiff = diffResponseBodies(leftReq, rightReq);
+  const reqStats = reqBodyDiff.stats;
+  const reqBodyChanged = reqStats.changed + reqStats.added + reqStats.removed > 0;
+  const reqChanged = methodChanged || urlChanged || reqHeaderRows.length > 0 || reqBodyChanged;
+
+  const statusText = `${diffStatusText(left)} → ${diffStatusText(right)}`;
+  const statusChanged = left.status !== right.status || (left.statusText || "") !== (right.statusText || "");
+  const headerRows = diffHeaders(left.headers, right.headers);
+  const bodyDiff = diffResponseBodies(left, right);
+  const { stats } = bodyDiff;
+  const bodyChanged = stats.changed + stats.added + stats.removed > 0;
+
+  const parts = [];
+  parts.push(reqChanged ? "Request differs" : "Request is identical");
+  parts.push(statusChanged ? `Status changed: ${statusText}` : `Status is the same: ${diffStatusText(left)}`);
+  parts.push(headerRows.length ? `${headerRows.length} header difference${headerRows.length === 1 ? "" : "s"}` : "Headers are identical");
+  parts.push(bodyChanged ? `Body: ${diffBodyStatsHtml(stats)}` : "Bodies are identical");
+  summary.textContent = parts.join(" · ");
+
+  const reqParts = [];
+  reqParts.push(methodChanged ? `method ${leftReq.method} → ${rightReq.method}` : `method ${leftReq.method}`);
+  reqParts.push(urlChanged ? "URL changed" : "URL same");
+  if (reqHeaderRows.length) reqParts.push(`${reqHeaderRows.length} header difference${reqHeaderRows.length === 1 ? "" : "s"}`);
+  if (reqBodyChanged) reqParts.push(`body: ${diffBodyStatsHtml(reqStats)}`);
+  const reqHtml = `
+    <div class="diff-section">
+      <div class="diff-line"><span class="field-label">Request</span>${reqParts.join(" · ")}<span class="meta">${reqChanged ? "changed" : "same"}</span></div>
+      ${reqChanged ? `
+        <div class="diff-url-line"><span class="meta">${esc(leftReq.method)} ${esc(leftReq.url)}</span><span class="diff-arrow">→</span><span class="meta">${esc(rightReq.method)} ${esc(rightReq.url)}</span></div>
+        ${diffHeaderTableHtml(reqHeaderRows, `Left: ${leftReq.method} ${leftItem?.name || ""}`, `Right: ${rightReq.method} ${rightItem?.name || ""}`)}
+        ${reqBodyChanged ? diffBodyTableHtml(reqBodyDiff.rows, "Left request body", "Right request body") : ""}` : ""}
+    </div>`;
+
+  const statusChip = (text, changed) => `<span class="status-chip ${changed ? "muted" : "ok"}">${esc(text)}</span>`;
+  meta.innerHTML = `
+    ${reqHtml}
+    <div class="diff-line"><span class="field-label">Status</span>${statusChip(diffStatusText(left), statusChanged)}<span class="diff-arrow">→</span>${statusChip(diffStatusText(right), statusChanged)}<span class="meta">${statusChanged ? "changed" : "same"}</span></div>
+    <div class="diff-line"><span class="field-label">Time</span><span class="meta">${left.timeMs} ms → ${right.timeMs} ms</span></div>
+    ${diffHeaderTableHtml(headerRows, `Left: ${left.label}`, `Right: ${right.label}`)}`;
+
+  if (!bodyChanged) {
+    wrap.innerHTML = bodyDiff.rows.length
+      ? `<p class="diff-same">Bodies are identical (${bodyDiff.rows.length} line${bodyDiff.rows.length === 1 ? "" : "s"}).</p>`
+      : '<p class="empty">Both bodies are empty.</p>';
+    return;
+  }
+  wrap.innerHTML = diffBodyTableHtml(bodyDiff.rows, `Left: ${left.label}`, `Right: ${right.label}`);
+}
+
+/* Fill a request picker. Requests are stored by index in the flat list. */
+function fillDiffRequestSelect(select, item) {
+  if (!select) return;
+  const nodes = diffRequestNodes();
+  if (!nodes.length) {
+    select.innerHTML = '<option value="">No requests</option>';
+    return;
+  }
+  select.innerHTML = nodes
+    .map((node, index) => `<option value="${index}">${esc(node.path.join(" / "))}</option>`)
+    .join("");
+  const index = nodes.findIndex((node) => node.item === item);
+  select.value = String(index >= 0 ? index : 0);
+}
+
+/* Fill one response picker. side "left" starts on saved examples; "right"
+   starts on the newest live response, then the current response. The last
+   option is "Manual text" so the user can paste any text and diff it. */
+function fillDiffSourceSelect(select, item, preferredId = null, side = "right") {
+  if (!select) return [];
+  const sources = diffSources(item);
+  const manualOpt = `<option value="${DIFF_MANUAL_ID}">Manual text (paste)…</option>`;
+  if (!sources.length) {
+    select.innerHTML = `<option value="">No responses — run live or save an example</option>${manualOpt}`;
+    select.value = preferredId === DIFF_MANUAL_ID ? DIFF_MANUAL_ID : "";
+    return sources;
+  }
+  select.innerHTML = sources
+    .map((source) => `<option value="${esc(source.id)}">${esc(source.label)}</option>`)
+    .join("") + manualOpt;
+  const has = (id) => id && (id === DIFF_MANUAL_ID || sources.some((source) => source.id === id));
+  let pick = has(preferredId) ? preferredId : null;
+  if (!pick) {
+    if (side === "left") {
+      const example = sources.find((source) => source.id !== DIFF_CURRENT_ID && !source.id.startsWith("live-"));
+      pick = (example || sources[0]).id;
+    } else {
+      const live = diffLiveSources(item);
+      if (live.length) pick = live[live.length - 1].id;
+      else if (has(DIFF_CURRENT_ID)) pick = DIFF_CURRENT_ID;
+      else pick = sources[sources.length - 1].id;
+    }
+  }
+  select.value = pick;
+  return sources;
+}
+
+/* Show or hide the manual paste box on each side. */
+function syncDiffManualFields() {
+  const leftSel = $("#diffLeftSelect");
+  const rightSel = $("#diffRightSelect");
+  const leftField = $("#diffLeftManualField");
+  const rightField = $("#diffRightManualField");
+  if (leftField && leftSel) leftField.hidden = leftSel.value !== DIFF_MANUAL_ID;
+  if (rightField && rightSel) rightField.hidden = rightSel.value !== DIFF_MANUAL_ID;
+  const leftArea = $("#diffLeftManual");
+  const rightArea = $("#diffRightManual");
+  if (leftArea && leftArea.value !== state.diffManualLeft) leftArea.value = state.diffManualLeft;
+  if (rightArea && rightArea.value !== state.diffManualRight) rightArea.value = state.diffManualRight;
+}
+
+/* Show Check Diff for two requests. rightId picks the starting right response. */
+function prepareDiff(leftItem, rightItem = leftItem, rightId = null) {
+  state.diffLeftRequest = leftItem;
+  state.diffRightRequest = rightItem;
+  fillDiffRequestSelect($("#diffLeftRequestSelect"), leftItem);
+  fillDiffRequestSelect($("#diffRightRequestSelect"), rightItem);
+  fillDiffSourceSelect($("#diffLeftSelect"), leftItem, null, "left");
+  fillDiffSourceSelect($("#diffRightSelect"), rightItem, rightId, "right");
+  const status = $("#diffRunStatus");
+  if (status) status.textContent = "";
+  syncDiffManualFields();
+  renderDiff();
+}
+
+function openDiffFor(item) {
+  if (!item) {
+    toast("Open or select a request first", true);
+    return;
+  }
+  prepareDiff(item);
+  showModal("diffModal");
+}
+
+/* Diff button beside Save example: compare the open request. */
+function openDiff() {
+  const item = state.selected;
+  if (!item) return;
+  if (diffSources(item).length < 2) {
+    toast("Save an example first, then compare it with a new response", true);
+    return;
+  }
+  openDiffFor(item);
+}
+
+/* More menu: pick any two requests in the active collection and diff them. */
+function openDiffFromMore() {
+  const nodes = diffRequestNodes();
+  if (!nodes.length) {
+    toast("Select a collection with requests first", true);
+    return;
+  }
+  const current = nodes.find((node) => node.item === state.selected);
+  openDiffFor(current ? current.item : nodes[0].item);
+}
+
+async function runDiffLive(side = "right") {
+  if (state.diffRunning) return;
+  const isLeft = side === "left";
+  const item = isLeft ? state.diffLeftRequest : state.diffRightRequest;
+  if (!item) {
+    toast("Pick a request first", true);
+    return;
+  }
+  const btn = $(isLeft ? "#diffLeftRunBtn" : "#diffRightRunBtn");
+  const status = $("#diffRunStatus");
+  const label = isLeft ? "Run left live" : "Run right live";
+  state.diffRunning = true;
+  if (btn) { btn.disabled = true; btn.textContent = "Running…"; }
+  if (status) status.textContent = "";
+  const found = diffRequestNodes().find((node) => node.item === item);
+  const node = found || { item, name: item.name || "Request", path: [item.name || "Request"] };
+  state.runtimeVars = {};
+  try {
+    const result = await executeNode(node);
+    if (result.error || result.status === null || result.status === undefined) {
+      const message = maskText(result.error || "No response");
+      if (status) status.textContent = `Run failed: ${message}`;
+      toast(`Run failed: ${message}`, true);
+      return;
+    }
+    result.finishedAt = result.finishedAt || new Date().toISOString();
+    const list = diffLiveSources(item);
+    const at = new Date(result.finishedAt);
+    const stamp = Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString([], { hour12: false });
+    const liveLabel = `Live ${list.length + 1}${stamp ? ` (${stamp})` : ""}`;
+    const source = diffSource(`live-${Date.now().toString(36)}-${list.length}`, liveLabel, result);
+    if (!source) {
+      const message = maskText(result.error || "No response");
+      if (status) status.textContent = `Run failed: ${message}`;
+      toast(`Run failed: ${message}`, true);
+      return;
+    }
+    list.push(source);
+    state.diffLive.set(item, list);
+    await recordHistory(node, result);
+    fillDiffSourceSelect($(isLeft ? "#diffLeftSelect" : "#diffRightSelect"), item, source.id, side);
+    renderDiff();
+    if (status) status.textContent = `${isLeft ? "Left" : "Right"}: ${`${result.status} ${result.statusText || ""}`.trim()}`;
+    toast(`Live response added to the ${isLeft ? "left" : "right"} side.`);
+  } catch (err) {
+    const message = maskText(err.message || String(err));
+    if (status) status.textContent = `Run failed: ${message}`;
+    toast(`Run failed: ${message}`, true);
+  } finally {
+    state.diffRunning = false;
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
+function changeDiffRequest(side, event) {
+  const node = diffRequestNodes()[Number(event.target.value)];
+  if (!node) return;
+  const item = node.item;
+  if (side === "left") {
+    state.diffLeftRequest = item;
+    fillDiffSourceSelect($("#diffLeftSelect"), item, null, "left");
+  } else {
+    state.diffRightRequest = item;
+    fillDiffSourceSelect($("#diffRightSelect"), item, null, "right");
+  }
+  syncDiffManualFields();
+  renderDiff();
+}
+
+function swapDiff() {
+  const leftReqSel = $("#diffLeftRequestSelect");
+  const rightReqSel = $("#diffRightRequestSelect");
+  const leftSel = $("#diffLeftSelect");
+  const rightSel = $("#diffRightSelect");
+  const leftItem = state.diffLeftRequest;
+  const rightItem = state.diffRightRequest;
+  const leftSource = leftSel?.value;
+  const rightSource = rightSel?.value;
+  state.diffLeftRequest = rightItem;
+  state.diffRightRequest = leftItem;
+  if (leftReqSel && rightReqSel) {
+    const leftIndex = leftReqSel.value;
+    leftReqSel.value = rightReqSel.value;
+    rightReqSel.value = leftIndex;
+  }
+  fillDiffSourceSelect(leftSel, rightItem, rightSource, "left");
+  fillDiffSourceSelect(rightSel, leftItem, leftSource, "right");
+  const leftText = state.diffManualLeft;
+  state.diffManualLeft = state.diffManualRight;
+  state.diffManualRight = leftText;
+  syncDiffManualFields();
+  renderDiff();
 }
 
 /* ------------------------------------------------------------------ */
@@ -3345,6 +3996,7 @@ function requestPathFor(node, result) {
 /* Save one sent request to the server history (best effort). */
 async function recordHistory(node, result) {
   const col = state.activeCollection;
+  const secrets = secretValues();
   const entry = {
     at: Date.now(),
     name: result.name || node.name || "Request",
@@ -3352,14 +4004,14 @@ async function recordHistory(node, result) {
     collectionName: col?.name || "",
     path: requestPathFor(node, result),
     method: result.method,
-    url: result.url,
+    url: maskText(result.url, secrets),
     status: result.status,
     statusText: result.statusText || "",
     timeMs: result.timeMs || 0,
-    error: result.error || "",
-    headers: result.request?.headers || {},
-    body: result.request?.body || "",
-    requestBody: result.historyRequestBody || null,
+    error: maskText(result.error || "", secrets),
+    headers: maskDeep(result.request?.headers || {}, secrets),
+    body: maskText(result.request?.body || "", secrets),
+    requestBody: maskDeep(result.historyRequestBody || null, secrets),
     settings: requestSettings(node.item),
   };
   try {
@@ -3395,7 +4047,7 @@ function renderHistory() {
     return `<button class="history-row" type="button" data-index="${index}">
       <span class="method m-${esc(entry.method)}">${esc(entry.method)}</span>
       <span class="history-main">
-        <span class="history-url">${esc(entry.url)}</span>
+        <span class="history-url">${esc(maskText(entry.url || ""))}</span>
         <span class="history-sub">${esc(sub)}</span>
       </span>
       <span class="history-status ${ok && entry.status < 400 ? "ok" : "bad"}">${esc(status)}</span>
@@ -3749,8 +4401,11 @@ async function openRunner() {
   state.runnerLastCases = [];
   $("#runnerSelect").hidden = false;
   $("#runnerProgress").hidden = true;
+  $("#runnerProgress").classList.remove("runner-finished");
   $("#runnerLiveReport").innerHTML = "";
   $("#runnerResultsBar").hidden = true;
+  $("#runnerSub").hidden = false;
+  $("#runnerCurrent").hidden = false;
   $("#runnerCurrent").innerHTML = '<p class="hint">Waiting to start…</p>';
   $("#runnerBar").style.width = "0%";
   $("#runnerProgressLabel").textContent = `0 / ${nodes.length}`;
@@ -3778,7 +4433,7 @@ function showRunnerStart(node, startedAt, index, total, entry = null) {
     <div class="runner-line">
       <span class="status-chip muted">Running ${index} of ${total}${esc(caseLabel)}</span>
       <span class="m m-${esc(method)}">${esc(method)}</span>
-      <span class="runner-url">${esc(url)}</span>
+      <span class="runner-url">${esc(maskText(url))}</span>
     </div>
     <div class="runner-line meta">Start ${esc(runnerClock(startedAt))} · waiting for the response…</div>`;
 }
@@ -3796,9 +4451,9 @@ function runnerHeadHtml(result) {
     <div class="runner-line">
       <span class="status-chip ${ok ? "ok" : "bad"}">${esc(status)}</span>
       <span class="m m-${esc(result.method)}">${esc(result.method)}</span>
-      <span class="runner-url">${esc(result.url)}</span>
+      <span class="runner-url">${esc(maskText(result.url || ""))}</span>
     </div>
-    ${times ? `<div class="runner-line meta">${times}${result.error ? ` · ${esc(result.error)}` : ""}</div>` : ""}`;
+    ${times ? `<div class="runner-line meta">${times}${result.error ? ` · ${esc(maskText(result.error))}` : ""}</div>` : ""}`;
 }
 
 function showRunnerResult(result) {
@@ -3932,8 +4587,11 @@ async function startRun(cases, keepVars = false) {
 
   $("#runnerSelect").hidden = true;
   $("#runnerProgress").hidden = false;
+  $("#runnerProgress").classList.remove("runner-finished");
   $("#runnerLiveReport").innerHTML = "";
   $("#runnerResultsBar").hidden = true;
+  $("#runnerSub").hidden = false;
+  $("#runnerCurrent").hidden = false;
   $("#runnerCurrent").innerHTML = '<p class="hint">Starting…</p>';
   setRunnerProgress(0, total);
   const runBtn = $("#runnerRunBtn");
@@ -3999,6 +4657,10 @@ async function startRun(cases, keepVars = false) {
   const seconds = ((Date.now() - runStartedAt) / 1000).toFixed(1);
   $("#runnerProgressLabel").textContent =
     `${finished} / ${total}${stopped ? " · stopped" : ""} · ${seconds}s · ${summary.passed} passed, ${summary.failed} failed`;
+  // After the run, the expandable result rows hold all request and response details.
+  $("#runnerProgress").classList.add("runner-finished");
+  $("#runnerSub").hidden = true;
+  $("#runnerCurrent").hidden = true;
   if (state.runResults.length) renderResult(state.runResults[state.runResults.length - 1]);
   $("#runnerExportBtn").disabled = state.runResults.length === 0;
   $("#runnerCloseX").hidden = false;
@@ -4017,7 +4679,10 @@ function backToRunnerSelect() {
   state.runnerDone = false;
   state.runnerStop = false;
   $("#runnerProgress").hidden = true;
+  $("#runnerProgress").classList.remove("runner-finished");
   $("#runnerSelect").hidden = false;
+  $("#runnerSub").hidden = false;
+  $("#runnerCurrent").hidden = false;
   $("#runnerBackBtn").hidden = true;
   $("#runnerRetryBtn").hidden = true;
   $("#runnerCloseBtn").hidden = false;
@@ -4315,6 +4980,7 @@ function renderRequestDetail(result) {
 }
 
 function renderResultDetail(result) {
+  result = maskDeep(result);
   const body = result.error
     ? `<pre class="detail-body detail-error">${esc(result.error)}</pre>`
     : `<pre class="detail-body">${esc(prettyBody(result.body))}</pre>`;
@@ -4370,6 +5036,7 @@ function setDetailRowOpen(row, open) {
 }
 
 function renderReport(results) {
+  results = maskDeep(results);
   const summary = summarize(results);
   $("#reportSummary").innerHTML = `
     <div class="summary-card"><div class="num">${summary.total}</div><div class="lbl">Requests</div></div>
@@ -4419,7 +5086,7 @@ function currentReportSource() {
 
 /* Results shown in the report window: a saved run, or the live results. */
 function reportResults() {
-  return state.reportView?.results || currentReportSource();
+  return maskDeep(state.reportView?.results || currentReportSource());
 }
 
 function syncReportButton() {
@@ -4447,7 +5114,7 @@ async function saveRunReport() {
         at: Date.now(),
         collectionId: col?.id || "",
         collectionName: col?.name || "Collection",
-        results: state.runResults,
+        results: maskDeep(state.runResults),
       }),
     });
     state.reports = [saved, ...state.reports].slice(0, REPORT_LIMIT);
@@ -4672,18 +5339,20 @@ function exportHtml() {
 function renderEnvRows(values) {
   const wrap = $("#envRows");
   wrap.innerHTML = "";
-  for (const entry of values) addEnvRow(entry.key || "", entry.value ?? "");
+  for (const entry of values) addEnvRow(entry.key || "", entry.value ?? "", isSecretVar(entry));
 }
 
-function addEnvRow(key = "", value = "") {
+function addEnvRow(key = "", value = "", secret = false) {
   const row = document.createElement("div");
   row.className = "env-row";
   row.innerHTML =
     '<input class="e-key" placeholder="key" spellcheck="false" />' +
     '<input class="e-value" placeholder="value" spellcheck="false" />' +
+    '<label class="secret-toggle" title="Hide this value in the editor, exports, history and reports"><input type="checkbox" class="e-secret" />Secret</label>' +
     '<button class="remove" title="Remove" type="button">&#10005;</button>';
   row.querySelector(".e-key").value = key;
   row.querySelector(".e-value").value = value;
+  wireSecretToggle(row, secret);
   row.querySelector(".remove").addEventListener("click", () => row.remove());
   $("#envRows").appendChild(row);
 }
@@ -4717,11 +5386,15 @@ async function deleteEnvironment() {
 async function saveEnvironment() {
   const name = $("#envName").value.trim();
   if (!name) { toast("Environment name is required", true); return; }
-  const values = $$("#envRows .env-row").map((row) => ({
-    key: row.querySelector(".e-key").value.trim(),
-    value: row.querySelector(".e-value").value,
-    enabled: true,
-  })).filter((entry) => entry.key);
+  const values = $$("#envRows .env-row").map((row) => {
+    const entry = {
+      key: row.querySelector(".e-key").value.trim(),
+      value: row.querySelector(".e-value").value,
+      enabled: true,
+    };
+    if (row.querySelector(".e-secret")?.checked) entry.secret = true;
+    return entry;
+  }).filter((entry) => entry.key);
 
   try {
     const saved = await api("/api/environments", {
@@ -4756,18 +5429,24 @@ function collectionExportPayload(name, raw) {
   data.info = data.info || {};
   data.info.name = name;
   data.info.schema = data.info.schema || "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+  if (Array.isArray(data.variable)) {
+    data.variable = data.variable.map((entry) => (isSecretVar(entry) ? { ...entry, value: "", secret: true } : entry));
+  }
   return data;
 }
 
 function environmentExportPayload(env) {
   return {
     name: env.name,
-    values: (env.values || []).map((entry) => ({
-      key: entry.key,
-      value: entry.value,
-      enabled: entry.enabled !== false,
-      type: "default",
-    })),
+    values: (env.values || []).map((entry) => {
+      const secret = isSecretVar(entry);
+      return {
+        key: entry.key,
+        value: secret ? "" : entry.value,
+        enabled: entry.enabled !== false,
+        type: secret ? "secret" : (entry.type && entry.type !== "secret" ? entry.type : "default"),
+      };
+    }),
     _postman_variable_scope: "environment",
     _postman_exported_at: new Date().toISOString(),
     _postman_exported_using: "Mini Postman",
@@ -4928,9 +5607,18 @@ async function importCollectionData(data) {
 
 async function importEnvironmentData(data) {
   try {
+    const values = (Array.isArray(data.values) ? data.values : []).map((entry) => {
+      const out = {
+        key: entry?.key ?? "",
+        value: entry?.value ?? "",
+        enabled: entry?.enabled !== false,
+      };
+      if (isSecretVar(entry)) out.secret = true;
+      return out;
+    });
     const saved = await api("/api/environments", {
       method: "POST",
-      body: JSON.stringify({ name: data.name || "Imported environment", values: data.values }),
+      body: JSON.stringify({ name: data.name || "Imported environment", values }),
     });
     await loadEnvironments();
     state.activeEnvId = saved.id;
@@ -5608,6 +6296,22 @@ function wireResponseTools() {
 
 function wireEditor() {
   $("#saveExampleBtn").addEventListener("click", saveExampleFromResponse);
+  $("#diffResponseBtn").addEventListener("click", openDiff);
+  $("#diffLeftSelect").addEventListener("change", () => { syncDiffManualFields(); renderDiff(); });
+  $("#diffRightSelect").addEventListener("change", () => { syncDiffManualFields(); renderDiff(); });
+  $("#diffLeftManual").addEventListener("input", (event) => {
+    state.diffManualLeft = event.target.value;
+    renderDiff();
+  });
+  $("#diffRightManual").addEventListener("input", (event) => {
+    state.diffManualRight = event.target.value;
+    renderDiff();
+  });
+  $("#diffSwapBtn").addEventListener("click", swapDiff);
+  $("#diffLeftRunBtn").addEventListener("click", () => runDiffLive("left"));
+  $("#diffRightRunBtn").addEventListener("click", () => runDiffLive("right"));
+  $("#diffLeftRequestSelect").addEventListener("change", (event) => changeDiffRequest("left", event));
+  $("#diffRightRequestSelect").addEventListener("change", (event) => changeDiffRequest("right", event));
   $("#addScopeVarBtn").addEventListener("click", () => {
     addScopeVarRow();
     const rows = $$("#scopeVarRows .scope-var-row");
@@ -6032,6 +6736,7 @@ function init() {
   $("#testDataBtn").addEventListener("click", openTestData);
   $("#testMatrixBtn").addEventListener("click", openTestMatrix);
   $("#historyBtn").addEventListener("click", openHistory);
+  $("#diffMoreBtn").addEventListener("click", openDiffFromMore);
   $("#clearHistoryBtn").addEventListener("click", clearHistory);
   $("#exportBtn").addEventListener("click", openExportModal);
   $("#exportAllCollectionsBtn").addEventListener("click", () => toggleExportAll("Collection"));
