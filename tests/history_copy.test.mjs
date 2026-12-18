@@ -177,7 +177,7 @@ async function copyCase(context, itemCase, { collectionExists }) {
   await recordHistory(node, result);
   assert.ok(postedEntry, "history entry was sent to the server");
   assert.deepEqual(plain(postedEntry.requestBody), itemCase.expected);
-  assert.deepEqual(plain(postedEntry.settings), { timeoutMs: 1200, followRedirects: false, verifySsl: false });
+  assert.deepEqual(plain(postedEntry.settings), { timeoutMs: 1200, followRedirects: false, verifySsl: false, sendCookies: true });
 
   await openHistoryEntry(postedEntry);
 
@@ -186,7 +186,7 @@ async function copyCase(context, itemCase, { collectionExists }) {
   assert.equal(copied.request.method, "POST");
   assert.equal(copied.request.url.raw, `http://example.test/${itemCase.name}`);
   assert.deepEqual(plain(copied.request.body), itemCase.expected);
-  assert.deepEqual(plain(copied.request.settings), { timeoutMs: 1200, followRedirects: false, verifySsl: false });
+  assert.deepEqual(plain(copied.request.settings), { timeoutMs: 1200, followRedirects: false, verifySsl: false, sendCookies: true });
 }
 
 test("resolveBodyForHistory keeps every body type and resolves variables", () => {

@@ -35,12 +35,13 @@
         </select>
       </label>
       <button id="editEnvBtn" class="btn ghost" title="Edit environment variables">Edit</button>
-      <button id="importBtn" class="btn ghost" title="Import a Postman collection or environment">Import</button>
+      <button id="importBtn" class="btn ghost" title="Import a Postman collection, environment, or OpenAPI/Swagger spec">Import</button>
       <button id="runCollectionBtn" class="btn primary">Run collection</button>
       <button id="exportReportBtn" class="btn ghost" disabled>Export report</button>
       <div class="more-wrap">
         <button id="moreBtn" class="btn ghost" title="More tools" aria-haspopup="true" aria-expanded="false">More</button>
         <div id="moreMenu" class="more-menu" hidden>
+          <button id="moreRunBtn" class="menu-item" type="button">Run collection</button>
           <button id="testDataBtn" class="menu-item" type="button">Test data</button>
           <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
           <button id="historyBtn" class="menu-item" type="button">History</button>
@@ -63,7 +64,7 @@
         <input id="treeSearch" type="search" placeholder="Find a request" spellcheck="false" autocomplete="off" title="Filter requests by name" />
       </div>
       <div id="collectionTree" class="collection-tree">
-        <p class="empty">Import a Postman collection to get started.</p>
+        <p class="empty">Import a Postman collection or an OpenAPI/Swagger spec to get started.</p>
       </div>
     </aside>
 
@@ -231,6 +232,20 @@
                 <input id="reqVerifySsl" type="checkbox" checked />
                 <span>Verify SSL</span>
               </label>
+              <label class="setting-check">
+                <input id="reqSendCookies" type="checkbox" checked />
+                <span>Send cookies</span>
+              </label>
+            </div>
+            <div class="cookie-jar-panel">
+              <div class="cookie-jar-head">
+                <span class="field-label">Cookie jar</span>
+                <span id="cookieScopeLabel" class="meta">Global (no environment)</span>
+                <button id="refreshCookiesBtn" class="btn small ghost" type="button">Refresh</button>
+                <button id="clearCookiesBtn" class="btn small ghost danger" type="button">Clear cookies</button>
+              </div>
+              <p class="hint">Cookies are captured from responses and sent automatically for matching domains. The jar is scoped to the active environment (or Global).</p>
+              <div id="cookieJarList" class="cookie-jar-list"></div>
             </div>
           </div>
 
@@ -627,7 +642,7 @@
   <div id="runnerModal" class="modal" hidden>
     <div class="modal-card wider">
       <div class="modal-head">
-        <h3>Run collection</h3>
+        <h3 id="runnerTitle">Run collection</h3>
         <button id="runnerCloseX" class="icon-btn" data-close="runnerModal" title="Close" aria-label="Close run window">✕</button>
       </div>
 
@@ -635,6 +650,14 @@
         <div class="runner-toolbar">
           <span id="runnerCount" class="meta"></span>
           <div class="runner-toolbar-right">
+            <label class="runner-delay">
+              <span class="field-label">Collection</span>
+              <select id="runnerCollectionSelect" title="Collection to run"></select>
+            </label>
+            <label class="runner-delay">
+              <span class="field-label">Environment</span>
+              <select id="runnerEnvSelect" title="Environment variables used by this run"></select>
+            </label>
             <label class="runner-delay">
               <span class="field-label">Dataset use</span>
               <select id="runnerDatasetMode" title="How this run uses saved datasets">
@@ -665,6 +688,15 @@
         </div>
         <div id="runnerResultsBar" class="runner-results-bar" hidden>
           <span class="field-label">Results</span>
+          <label class="runner-delay">
+            <span class="field-label">Show</span>
+            <select id="runnerResultView" title="Choose which details appear when a result is expanded">
+              <option value="all">All details</option>
+              <option value="response">Response only</option>
+              <option value="response-tests">Response + tests (no headers)</option>
+              <option value="no-headers">All except headers</option>
+            </select>
+          </label>
           <button id="runnerExpandAllBtn" class="btn small ghost" type="button" title="Open all request and response details">Expand all</button>
           <button id="runnerCollapseAllBtn" class="btn small ghost" type="button" title="Close all request and response details">Collapse all</button>
         </div>
@@ -814,7 +846,7 @@
     </div>
   </div>
 
-  <input id="importFile" type="file" accept=".json,application/json" hidden />
+  <input id="importFile" type="file" accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml" hidden />
   <div id="toast" class="toast" hidden></div>
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>

@@ -49,6 +49,10 @@ const state = {
   runnerDatasetId: "",        // dataset for "same" mode (empty = none)
   runnerRepeats: new Map(),   // node index -> times to run (default 1)
   runnerItemDatasets: new Map(), // node index -> dataset id for "each" mode
+  runnerCollection: null,     // { id, name, raw } picked in the run window
+  runnerEnvId: "",            // environment picked in the run window ("" = none)
+  runnerFolder: null,         // folder scope picked from a folder's "..." menu
+  runnerResultView: "all",    // expanded detail view: all | response | response-tests | no-headers
   tabs: [],                   // open requests: { id, collectionId, collectionName, item }
   activeTabId: null,
   tabSeq: 0,
@@ -59,6 +63,7 @@ const state = {
   responseSearch: "",         // response Body search text
   responseMatchIndex: 0,      // current search match
   responseMatches: 0,         // total search matches
+  cookies: [],                // cookies for the active env scope
   codeLang: "curl",           // snippet language in the Code tab
   diffLeftRequest: null,      // request picked on the left side of Check Diff
   diffRightRequest: null,     // request picked on the right side of Check Diff
@@ -292,19 +297,103 @@ function activeEnvironment() {
   return state.environments.find((env) => env.id === state.activeEnvId) || null;
 }
 
+function activeCookieScopeId() {
+  return state.activeEnvId || "__global__";
+}
+
+async function loadCookies() {
+  const scopeId = activeCookieScopeId();
+  const label = $("#cookieScopeLabel");
+  if (label) {
+    const env = activeEnvironment();
+    label.textContent = env ? `Environment: ${env.name}` : "Global (no environment)";
+  }
+  try {
+    const data = await api(`/api/cookies?scopeId=${encodeURIComponent(scopeId)}`);
+    state.cookies = Array.isArray(data.cookies) ? data.cookies : [];
+  } catch (err) {
+    state.cookies = [];
+    toast(err.message, true);
+  }
+  renderCookies();
+}
+
+function renderCookies() {
+  const list = $("#cookieJarList");
+  if (!list) return;
+  if (!state.cookies.length) {
+    list.innerHTML = '<p class="empty">No cookies for this scope.</p>';
+    return;
+  }
+  list.innerHTML = state.cookies.map((c) => {
+    const meta = [c.domain || "", c.path || "/", c.secure ? "Secure" : "", c.httpOnly ? "HttpOnly" : ""]
+      .filter(Boolean).join(" · ");
+    const exp = (typeof c.expires === "number" && c.expires > 0)
+      ? new Date(c.expires * 1000).toLocaleString()
+      : "Session";
+    return `<div class="cookie-row">
+      <div class="cookie-row-main">
+        <span class="cookie-name">${esc(c.name)}</span>
+        <span class="cookie-value" title="${esc(c.value)}">${esc(c.value)}</span>
+      </div>
+      <div class="cookie-row-meta">
+        <span>${esc(meta)}</span>
+        <span>Expires: ${esc(exp)}</span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function clearCookies() {
+  const scopeId = activeCookieScopeId();
+  if (!confirm("Clear all cookies for this scope?")) return;
+  try {
+    await api(`/api/cookies?scopeId=${encodeURIComponent(scopeId)}`, { method: "DELETE" });
+    state.cookies = [];
+    renderCookies();
+    toast("Cookies cleared.");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 /* Variables for one request: collection, environment, dataset row, then runtime.
-   A dataset row overrides the environment; scripts can still set runtime values. */
-function collectVars(rowVars = null) {
+   A dataset row overrides the environment; scripts can still set runtime values.
+   collectVarsFor lets the runner use a different collection/environment than the
+   one currently selected in the main window. */
+function collectVarsFor(rowVars = null, collection = null, env = null) {
   const vars = {};
-  for (const v of state.activeCollection?.raw?.variable || []) {
+  for (const v of collection?.raw?.variable || []) {
     if (v && v.key) vars[v.key] = v.value;
   }
-  for (const v of activeEnvironment()?.values || []) {
+  for (const v of env?.values || []) {
     if (v && v.key && v.enabled !== false) vars[v.key] = v.value;
   }
   if (rowVars) Object.assign(vars, rowVars);
   Object.assign(vars, state.runtimeVars);
   return vars;
+}
+
+function collectVars(rowVars = null) {
+  return collectVarsFor(rowVars, state.activeCollection, activeEnvironment());
+}
+
+/* Collection / environment chosen inside the run window. */
+function runnerCollection() {
+  return state.runnerCollection || state.activeCollection || null;
+}
+
+function runnerEnvironment() {
+  if (!state.runnerEnvId) return null;
+  return state.environments.find((env) => env.id === state.runnerEnvId) || null;
+}
+
+function runnerVars(rowVars = null) {
+  return collectVarsFor(rowVars, runnerCollection(), runnerEnvironment());
+}
+
+function runnerCookieScopeId() {
+  return runnerEnvironment()?.id || "__global__";
 }
 
 const SECRET_MASK = "[secret]";
@@ -314,17 +403,17 @@ function isSecretVar(entry) {
   return Boolean(entry && (entry.secret === true || entry.type === "secret"));
 }
 
-/* Current values of secret variables in the active collection and environment. */
-function secretValues() {
+/* Current values of secret variables in a collection and environment. */
+function secretValuesFor(collection = null, env = null) {
   const keys = new Set();
-  for (const entry of state.activeCollection?.raw?.variable || []) {
+  for (const entry of collection?.raw?.variable || []) {
     if (entry?.key && isSecretVar(entry)) keys.add(entry.key);
   }
-  for (const entry of activeEnvironment()?.values || []) {
+  for (const entry of env?.values || []) {
     if (entry?.key && entry.enabled !== false && isSecretVar(entry)) keys.add(entry.key);
   }
   if (!keys.size) return [];
-  const vars = collectVars();
+  const vars = collectVarsFor(null, collection, env);
   const values = new Set();
   for (const key of keys) {
     if (!Object.prototype.hasOwnProperty.call(vars, key)) continue;
@@ -332,6 +421,14 @@ function secretValues() {
     if (value.length >= 3) values.add(value);
   }
   return [...values].sort((a, b) => b.length - a.length);
+}
+
+function secretValues() {
+  return secretValuesFor(state.activeCollection, activeEnvironment());
+}
+
+function runnerSecrets() {
+  return secretValuesFor(runnerCollection(), runnerEnvironment());
 }
 
 function maskText(text, secrets = secretValues()) {
@@ -422,7 +519,13 @@ function renderCollectionList() {
   del.innerHTML = "&#10005;";
   del.addEventListener("click", () => deleteCollection(col.id, col.name));
 
-  row.append(label, rename, del);
+  const menu = buildItemMenu(`collection "${col.name}"`, [
+    { label: "Run collection", run: () => openRunner() },
+    { label: "Rename collection", run: renameCollection },
+    { label: "Delete collection", danger: true, run: () => deleteCollection(col.id, col.name) },
+  ]);
+
+  row.append(label, rename, del, menu);
   list.appendChild(row);
 }
 
@@ -696,6 +799,14 @@ function renderFolder(folder, depth, container, path, query = "") {
   });
   head.appendChild(add);
   head.appendChild(buildItemMenu(`folder "${folder.name || "Folder"}"`, [
+    {
+      label: "Run folder",
+      run: () => openRunner({
+        namePath: path,
+        label: folder.name || "Folder",
+        collectionId: state.activeCollection?.id,
+      }),
+    },
     { label: "Rename folder", run: () => renameFolder(folder) },
     { label: "Folder settings\u2026", run: () => openScopeSettings(folder, `Folder: ${folder.name || "Folder"}`) },
     { label: "Delete folder", danger: true, run: () => deleteFolder(folder) },
@@ -1718,10 +1829,10 @@ function setScript(item, listen, code) {
 const AUTH_TYPES = new Set(["bearer", "basic", "apikey", "oauth2"]);
 const RAW_LANGS = new Set(["json", "text", "xml", "html", "javascript"]);
 const BODY_MODES = new Set(["none", "raw", "urlencoded", "formdata", "file"]);
-const DEFAULT_REQUEST_SETTINGS = Object.freeze({ timeoutMs: 30000, followRedirects: true, verifySsl: true });
+const DEFAULT_REQUEST_SETTINGS = Object.freeze({ timeoutMs: 30000, followRedirects: true, verifySsl: true, sendCookies: true });
 const CODE_LANGS = new Set(["curl", "js", "python"]);
 
-/* Request options: timeout in ms, follow redirects, verify SSL. */
+/* Request options: timeout in ms, follow redirects, verify SSL, send cookies. */
 function normalizeRequestSettings(settings) {
   const src = settings && typeof settings === "object" ? settings : {};
   const timeout = Number(src.timeoutMs);
@@ -1732,6 +1843,7 @@ function normalizeRequestSettings(settings) {
     timeoutMs,
     followRedirects: src.followRedirects !== false,
     verifySsl: src.verifySsl !== false,
+    sendCookies: src.sendCookies !== false,
   };
 }
 
@@ -1747,6 +1859,8 @@ function renderRequestSettings(item) {
   if (follow) follow.checked = settings.followRedirects;
   const verify = $("#reqVerifySsl");
   if (verify) verify.checked = settings.verifySsl;
+  const sendCookies = $("#reqSendCookies");
+  if (sendCookies) sendCookies.checked = settings.sendCookies;
 }
 
 function writeRequestSettings(patch) {
@@ -3754,7 +3868,8 @@ function makeResponse(response) {
   };
 }
 
-function createPm({ response, request, vars, runtimeVars, results, pending = [], item = null }) {
+function createPm({ response, request, vars, runtimeVars, results, pending = [], item = null, cookieScopeId = null }) {
+  const requestCookieScope = cookieScopeId || activeCookieScopeId();
   const environment = {
     get: (key) => vars[key],
     has: (key) => key in vars,
@@ -3816,6 +3931,8 @@ function createPm({ response, request, vars, runtimeVars, results, pending = [],
             timeoutMs: built.settings.timeoutMs,
             followRedirects: built.settings.followRedirects,
             verifySsl: built.settings.verifySsl,
+            sendCookies: built.settings.sendCookies !== false,
+            cookieScopeId: requestCookieScope,
           }),
         });
         return makeResponse(raw);
@@ -3857,8 +3974,13 @@ async function runScript(code, pm, logs, pending = []) {
 /* ------------------------------------------------------------------ */
 /* Execution                                                          */
 /* ------------------------------------------------------------------ */
-async function executeNode(node, rowVars = null) {
-  const vars = collectVars(rowVars);
+/* context (optional) carries the collection/environment chosen in the run window,
+   so a run can target a different scope than the main editor. */
+async function executeNode(node, rowVars = null, context = null) {
+  const collection = context?.collection !== undefined ? context.collection : state.activeCollection;
+  const env = context?.env !== undefined ? context.env : activeEnvironment();
+  const vars = collectVarsFor(rowVars, collection, env);
+  const cookieScope = context?.cookieScopeId ?? activeCookieScopeId();
   const logs = [];
   const tests = [];
   const item = node.item;
@@ -3877,6 +3999,7 @@ async function executeNode(node, rowVars = null) {
         results: tests,
         pending,
         item,
+        cookieScopeId: cookieScope,
       }), logs, pending);
     } catch (err) {
       tests.push({ name: "pre-request script", passed: false, error: err.message || String(err) });
@@ -3902,6 +4025,8 @@ async function executeNode(node, rowVars = null) {
         timeoutMs: request.settings.timeoutMs,
         followRedirects: request.settings.followRedirects,
         verifySsl: request.settings.verifySsl,
+        sendCookies: request.settings.sendCookies !== false,
+        cookieScopeId: cookieScope,
       }),
     });
   } catch (err) {
@@ -3921,6 +4046,7 @@ async function executeNode(node, rowVars = null) {
         results: tests,
         pending,
         item,
+        cookieScopeId: cookieScope,
       }), logs, pending);
     } catch (err) {
       tests.push({ name: "test script", passed: false, error: err.message || String(err) });
@@ -3969,6 +4095,7 @@ async function sendCurrent() {
     state.lastResultItem = state.selected;
     renderResult(result);
     await recordHistory(node, result);
+    loadCookies();
   } finally {
     button.disabled = false;
     button.textContent = "Send";
@@ -3994,9 +4121,9 @@ function requestPathFor(node, result) {
 }
 
 /* Save one sent request to the server history (best effort). */
-async function recordHistory(node, result) {
+async function recordHistory(node, result, secrets = null) {
   const col = state.activeCollection;
-  const secrets = secretValues();
+  secrets = secrets || secretValues();
   const entry = {
     at: Date.now(),
     name: result.name || node.name || "Request",
@@ -4224,7 +4351,7 @@ function runnerCases() {
       const repeatNumber = repeat > 1 ? r : null;
       if (dataset) {
         (dataset.rows || []).forEach((row, rowIndex) => {
-          const matrix = matrixForRun(state.activeCollection?.id, dataset.id);
+          const matrix = matrixForRun(runnerCollection()?.id, dataset.id);
           cases.push({
             node,
             repeatNumber,
@@ -4303,7 +4430,7 @@ function updateRunnerMatrixNote() {
   for (const index of runnerSelectedIndexes()) {
     const dataset = runnerDatasetForNode(index);
     if (!dataset) continue;
-    const matrix = matrixForRun(state.activeCollection?.id, dataset.id);
+    const matrix = matrixForRun(runnerCollection()?.id, dataset.id);
     if (matrix && !found.has(matrix.id)) found.set(matrix.id, matrix);
   }
   const matrices = [...found.values()];
@@ -4317,6 +4444,101 @@ function updateRunnerMatrixNote() {
   note.textContent = `Test matrix ${names} applies to this run (${cells} saved cell${cells === 1 ? "" : "s"}). ` +
     "A cell with a 3-digit number checks the status code; other text must be in the response body.";
   note.hidden = false;
+}
+
+/* Find a folder by its chain of names inside a collection. */
+function findFolderByNamePath(items, names) {
+  let level = items || [];
+  let folder = null;
+  for (const name of names || []) {
+    folder = level.find((item) => Array.isArray(item.item) && (item.name || "Folder") === name);
+    if (!folder) return null;
+    level = folder.item;
+  }
+  return folder;
+}
+
+function runnerCollectionOptions() {
+  return state.collections.map((col) =>
+    `<option value="${esc(col.id)}">${esc(col.name)} (${col.requestCount || 0})</option>`,
+  ).join("");
+}
+
+function runnerEnvOptions() {
+  return `<option value="">No environment</option>` + state.environments.map((env) =>
+    `<option value="${esc(env.id)}">${esc(env.name)}</option>`,
+  ).join("");
+}
+
+function populateRunnerScopes() {
+  const colSelect = $("#runnerCollectionSelect");
+  if (colSelect) {
+    colSelect.innerHTML = runnerCollectionOptions();
+    colSelect.value = state.runnerCollection?.id || "";
+  }
+  const envSelect = $("#runnerEnvSelect");
+  if (envSelect) {
+    envSelect.innerHTML = runnerEnvOptions();
+    envSelect.value = state.runnerEnvId || "";
+  }
+  const viewSelect = $("#runnerResultView");
+  if (viewSelect) viewSelect.value = state.runnerResultView;
+  const title = $("#runnerTitle");
+  if (title) {
+    title.textContent = state.runnerFolder?.label
+      ? `Run folder: ${state.runnerFolder.label}`
+      : "Run collection";
+  }
+}
+
+/* Rebuild the request list from the selected collection (and folder, if scoped). */
+function loadRunnerNodes() {
+  const items = runnerCollection()?.raw?.item || [];
+  let nodes = flattenRequests(items);
+  if (state.runnerFolder) {
+    const folder = findFolderByNamePath(items, state.runnerFolder.namePath);
+    if (folder) {
+      nodes = flattenRequests(folder.item || [], state.runnerFolder.namePath);
+    } else {
+      state.runnerFolder = null; // that folder is not in this collection
+      populateRunnerScopes();
+    }
+  }
+  state.runnerNodes = nodes;
+  state.runnerSelected = new Set(nodes.map((_, index) => index));
+  state.runnerRepeats = new Map();
+  state.runnerItemDatasets = new Map();
+  const label = $("#runnerProgressLabel");
+  if (label) label.textContent = `0 / ${nodes.length}`;
+  renderRunnerList();
+}
+
+/* Switch the run window to another collection, keeping the dataset settings. */
+async function changeRunnerCollection(id) {
+  if (state.runnerRunning) return;
+  const previous = state.runnerCollection;
+  const previousFolder = state.runnerFolder;
+  state.runnerCollection = null;
+  state.runnerFolder = null;
+  if (id) {
+    try {
+      const raw = await collectionRaw(id);
+      const summary = state.collections.find((col) => col.id === id);
+      state.runnerCollection = { id, name: summary?.name || raw.info?.name || "Collection", raw };
+    } catch (err) {
+      state.runnerCollection = previous;
+      state.runnerFolder = previousFolder;
+      toast(err.message, true);
+      populateRunnerScopes();
+      return;
+    }
+  }
+  populateRunnerScopes();
+  loadRunnerNodes();
+}
+
+function runnerDetail(result) {
+  return renderResultDetail(result, state.runnerResultView, runnerSecrets());
 }
 
 function renderRunnerList() {
@@ -4373,17 +4595,36 @@ function renderRunnerList() {
   updateRunnerFooter();
 }
 
-async function openRunner() {
+/* scope can be set from a folder's "..." menu: { namePath, label, collectionId }. */
+async function openRunner(scope = null) {
   if (state.runnerRunning) {
     toast("A run is already in progress", true);
     return;
   }
-  if (!state.activeCollection) {
+  state.runnerFolder = scope?.namePath
+    ? { namePath: [...scope.namePath], label: scope.label || scope.namePath[scope.namePath.length - 1] || "Folder" }
+    : null;
+  const collectionId = scope?.collectionId || state.activeCollection?.id || "";
+  if (!collectionId) {
     toast("Import and select a collection first", true);
     return;
   }
-  const nodes = flattenRequests(state.activeCollection.raw.item);
-  if (!nodes.length) {
+  let collection = null;
+  try {
+    const raw = await collectionRaw(collectionId);
+    const summary = state.collections.find((col) => col.id === collectionId);
+    collection = {
+      id: collectionId,
+      name: summary?.name || raw.info?.name || "Collection",
+      raw,
+    };
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  state.runnerCollection = collection;
+  state.runnerEnvId = state.activeEnvId || "";
+  if (!flattenRequests(collection.raw.item).length) {
     toast("Collection has no requests", true);
     return;
   }
@@ -4394,8 +4635,6 @@ async function openRunner() {
   state.runnerRepeats = new Map();
   state.runnerItemDatasets = new Map();
   populateRunnerDatasets();
-  state.runnerNodes = nodes;
-  state.runnerSelected = new Set(nodes.map((_, index) => index));
   state.runnerDone = false;
   state.runnerStop = false;
   state.runnerLastCases = [];
@@ -4408,13 +4647,13 @@ async function openRunner() {
   $("#runnerCurrent").hidden = false;
   $("#runnerCurrent").innerHTML = '<p class="hint">Waiting to start…</p>';
   $("#runnerBar").style.width = "0%";
-  $("#runnerProgressLabel").textContent = `0 / ${nodes.length}`;
   $("#runnerExportBtn").disabled = true;
   $("#runnerSub").textContent = "Current request";
   $("#runnerRetryBtn").hidden = true;
   $("#runnerBackBtn").hidden = true;
   $("#runnerCloseBtn").hidden = false;
-  renderRunnerList();
+  populateRunnerScopes();
+  loadRunnerNodes();
   showModal("runnerModal");
 }
 
@@ -4427,7 +4666,7 @@ function showRunnerStart(node, startedAt, index, total, entry = null) {
   const request = node.item.request || {};
   const method = String(request.method || "GET").toUpperCase();
   let url = request.url?.raw || "";
-  try { url = buildRequest(node.item, collectVars(entry?.rowVars)).url; } catch { /* show the raw URL */ }
+  try { url = buildRequest(node.item, runnerVars(entry?.rowVars)).url; } catch { /* show the raw URL */ }
   const caseLabel = caseSummaryText(entry) ? ` · ${caseSummaryText(entry)}` : "";
   $("#runnerCurrent").innerHTML = `
     <div class="runner-line">
@@ -4440,6 +4679,7 @@ function showRunnerStart(node, startedAt, index, total, entry = null) {
 
 /* Status line, start / finish times and the response body of one request. */
 function runnerHeadHtml(result) {
+  const secrets = runnerSecrets();
   const ok = !result.error && result.status !== null;
   const status = ok ? `${result.status} ${result.statusText || ""}`.trim() : "Error";
   const startedAt = result.startedAt ? new Date(result.startedAt) : null;
@@ -4451,9 +4691,9 @@ function runnerHeadHtml(result) {
     <div class="runner-line">
       <span class="status-chip ${ok ? "ok" : "bad"}">${esc(status)}</span>
       <span class="m m-${esc(result.method)}">${esc(result.method)}</span>
-      <span class="runner-url">${esc(maskText(result.url || ""))}</span>
+      <span class="runner-url">${esc(maskText(result.url || "", secrets))}</span>
     </div>
-    ${times ? `<div class="runner-line meta">${times}${result.error ? ` · ${esc(maskText(result.error))}` : ""}</div>` : ""}`;
+    ${times ? `<div class="runner-line meta">${times}${result.error ? ` · ${esc(maskText(result.error, secrets))}` : ""}</div>` : ""}`;
 }
 
 function showRunnerResult(result) {
@@ -4465,7 +4705,7 @@ function showRunnerResult(result) {
 /* Full details of a finished request: tests, request, headers, body, logs. */
 function showRunnerDetail(result) {
   $("#runnerSub").textContent = "Response details";
-  $("#runnerCurrent").innerHTML = `${runnerHeadHtml(result)}${renderResultDetail(result)}`;
+  $("#runnerCurrent").innerHTML = `${runnerHeadHtml(result)}${runnerDetail(result)}`;
 }
 
 /* Case label parts: dataset row and repeat number when they apply. */
@@ -4501,6 +4741,7 @@ function appendRunnerRow(result, index) {
   const row = document.createElement("tr");
   row.className = "runner-row";
   row.dataset.index = String(state.runResults.length - 1);
+  row.tabIndex = 0;
   row.title = "Click to see all request and response details";
   row.innerHTML = `
     <td class="expand"><span class="row-caret">&#9656;</span></td>
@@ -4510,14 +4751,19 @@ function appendRunnerRow(result, index) {
     <td class="num">${result.timeMs} ms</td>
     <td class="num">${total ? `${passed}/${total}` : "-"}</td>
     <td>${good ? '<span class="badge pass">passed</span>' : '<span class="badge fail">failed</span>'}</td>`;
-  row.addEventListener("click", () => {
+  const toggle = () => {
     const detail = row.nextElementSibling;
     if (detail) setDetailRowOpen(row, detail.hidden);
+  };
+  row.addEventListener("click", toggle);
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); toggle(); }
   });
   const detail = document.createElement("tr");
   detail.className = "runner-detail";
+  detail.dataset.index = String(state.runResults.length - 1);
   detail.hidden = true;
-  detail.innerHTML = `<td colspan="7">${renderResultDetail(result)}</td>`;
+  detail.innerHTML = `<td colspan="7">${runnerDetail(result)}</td>`;
   const body = wrap.querySelector("tbody");
   body.appendChild(row);
   body.appendChild(detail);
@@ -4527,6 +4773,19 @@ function appendRunnerRow(result, index) {
 /* Open or close every detail row in the runner results list. */
 function setAllRunnerDetails(open) {
   $$("#runnerLiveReport .runner-row").forEach((row) => setDetailRowOpen(row, open));
+}
+
+/* Re-render expanded rows after the "Show" selection changes. */
+function refreshRunnerDetails() {
+  const secrets = runnerSecrets();
+  $$("#runnerLiveReport .runner-detail").forEach((detail) => {
+    const result = state.runResults[Number(detail.dataset.index)];
+    if (result) detail.innerHTML = `<td colspan="7">${renderResultDetail(result, state.runnerResultView, secrets)}</td>`;
+  });
+  const current = state.lastResult;
+  if (current && !$("#runnerCurrent")?.hidden && $("#runnerSub")?.textContent === "Response details") {
+    $("#runnerCurrent").innerHTML = `${runnerHeadHtml(current)}${renderResultDetail(current, state.runnerResultView, secrets)}`;
+  }
 }
 
 const RUNNER_DELAY_DEFAULT = 250;
@@ -4619,7 +4878,12 @@ async function startRun(cases, keepVars = false) {
     showRunnerStart(node, startedAt, index + 1, total, entry);
     let result;
     try {
-      result = await executeNode(node, entry.rowVars);
+      const context = {
+        collection: runnerCollection(),
+        env: runnerEnvironment(),
+        cookieScopeId: runnerCookieScopeId(),
+      };
+      result = await executeNode(node, entry.rowVars, context);
     } catch (err) {
       result = {
         name: node.name, path: node.path, method: "GET", url: "", status: null, statusText: "",
@@ -4642,7 +4906,7 @@ async function startRun(cases, keepVars = false) {
     appendRunnerRow(result, index + 1);
     showRunnerResult(result);
     setRunnerProgress(index + 1, total);
-    await recordHistory(node, result);
+    await recordHistory(node, result, runnerSecrets());
   }
 
   const finished = state.runResults.length;
@@ -4670,6 +4934,7 @@ async function startRun(cases, keepVars = false) {
   const retryBtn = $("#runnerRetryBtn");
   retryBtn.textContent = `Retry ${failedCases.length} failed`;
   retryBtn.hidden = failedCases.length === 0;
+  loadCookies();
   if (stopped) toast("Run stopped. Finished requests are in the results.", true);
 }
 
@@ -4691,8 +4956,22 @@ function backToRunnerSelect() {
 }
 
 function wireRunner() {
-  $("#runCollectionBtn").addEventListener("click", openRunner);
+  $("#runCollectionBtn").addEventListener("click", () => openRunner());
+  $("#moreRunBtn")?.addEventListener("click", () => openRunner());
   $("#runnerCloseBtn").addEventListener("click", () => closeModal("runnerModal"));
+  $("#runnerCollectionSelect")?.addEventListener("change", (event) => {
+    if (state.runnerRunning) return;
+    changeRunnerCollection(event.target.value);
+  });
+  $("#runnerEnvSelect")?.addEventListener("change", (event) => {
+    if (state.runnerRunning) return;
+    state.runnerEnvId = event.target.value;
+    updateRunnerFooter();
+  });
+  $("#runnerResultView")?.addEventListener("change", (event) => {
+    state.runnerResultView = event.target.value;
+    refreshRunnerDetails();
+  });
   $("#runnerExportBtn").addEventListener("click", () => {
     hideModal("runnerModal");
     openReport();
@@ -4928,6 +5207,14 @@ function renderHeaderTable(headers) {
   return `<table class="header-table">${rows}</table>`;
 }
 
+/* Small key/value list used inside the expanded run/report detail cards. */
+function renderDetailHeaders(headers) {
+  if (!headers || !headers.length) return '<p class="empty">No headers</p>';
+  return `<dl class="detail-headers">${headers.map(([key, value]) =>
+    `<div class="detail-header-row"><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`,
+  ).join("")}</dl>`;
+}
+
 function renderTestList(tests) {
   if (!tests || !tests.length) return '<p class="empty">No tests for this request.</p>';
   return tests.map((test) => `<div class="test-row"><div class="test-name">` +
@@ -4968,19 +5255,30 @@ function resultStatus(result) {
   return result.error ? "ERROR" : (result.status ?? "-");
 }
 
-function renderRequestDetail(result) {
-  const headRows = Object.entries(result.request?.headers || {})
-    .map(([key, value]) => `<tr><td>${esc(key)}</td><td class="hv">${esc(value)}</td></tr>`)
-    .join("");
+function renderRequestDetail(result, showHeaders = true) {
+  const headRows = showHeaders
+    ? Object.entries(result.request?.headers || {})
+      .map(([key, value]) => `<div class="detail-header-row"><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`)
+      .join("")
+    : "";
   const body = result.request?.body;
   return `
-    <div class="detail-meta"><span>${esc(result.method || "GET")}</span><span class="detail-url">${esc(result.url || "")}</span></div>
-    ${headRows ? `<table class="header-table">${headRows}</table>` : '<p class="empty">No request headers</p>'}
+    <div class="detail-request-line"><span class="method m-${esc(result.method || "GET")}">${esc(result.method || "GET")}</span><span class="detail-url">${esc(result.url || "")}</span></div>
+    ${showHeaders ? (headRows ? `<dl class="detail-headers">${headRows}</dl>` : '<p class="empty">No request headers</p>') : ""}
     ${body ? `<pre class="detail-body">${esc(body)}</pre>` : ""}`;
 }
 
-function renderResultDetail(result) {
-  result = maskDeep(result);
+/* Which detail blocks a runner result shows. The report window always uses "all". */
+const RUNNER_VIEWS = {
+  all: { tests: true, request: true, headers: true, logs: true, body: true },
+  response: { tests: false, request: false, headers: false, logs: false, body: true },
+  "response-tests": { tests: true, request: false, headers: false, logs: false, body: true },
+  "no-headers": { tests: true, request: true, headers: false, logs: true, body: true },
+};
+
+function renderResultDetail(result, view = "all", secrets = null) {
+  result = maskDeep(result, secrets || secretValues());
+  const show = RUNNER_VIEWS[view] || RUNNER_VIEWS.all;
   const body = result.error
     ? `<pre class="detail-body detail-error">${esc(result.error)}</pre>`
     : `<pre class="detail-body">${esc(prettyBody(result.body))}</pre>`;
@@ -4988,39 +5286,48 @@ function renderResultDetail(result) {
   const caseVars = caseVarsText(result);
   const caseLabel = caseSummaryText(result);
   const caseLine = caseLabel
-    ? `<div class="detail-meta case-vars">${esc(caseLabel)}${caseVars ? `: ${esc(caseVars)}` : ""}</div>`
+    ? `<div class="detail-case">${esc(caseLabel)}${caseVars ? `<span class="detail-case-vars">${esc(caseVars)}</span>` : ""}</div>`
     : "";
+  const status = resultStatus(result);
+  const statusClass = result.error || result.status >= 400 ? "fail" : "pass";
   return `
     <div class="result-detail">
-      ${caseLine}
-      <div class="detail-meta">
-        <span class="badge ${result.error || result.status >= 400 ? "fail" : "pass"}">${esc(resultStatus(result))}</span>
-        <span>${result.status != null ? esc(`${result.status} ${result.statusText || ""}`.trim()) : "No response"}</span>
-        <span>${result.timeMs} ms</span>
-        <span>${formatBytes(result.size)}</span>
+      <div class="detail-summary">
+        <div class="detail-summary-main">
+          <span class="method m-${esc(result.method || "GET")}">${esc(result.method || "GET")}</span>
+          <span class="detail-title">${esc(result.path?.join(" / ") || result.name || "Request")}</span>
+          <span class="badge ${statusClass}">${esc(status)}</span>
+        </div>
+        <div class="detail-summary-meta">
+          ${result.status != null ? `<span>${esc(`${result.status} ${result.statusText || ""}`.trim())}</span>` : ""}
+          <span>${result.timeMs} ms</span>
+          <span>${formatBytes(result.size)}</span>
+        </div>
       </div>
+      ${caseLine}
+      <div class="detail-summary-url">${esc(result.url || "")}</div>
       <div class="detail-grid">
-        <section class="detail-block">
+        ${show.tests ? `<section class="detail-block">
           <h4>Test results</h4>
           ${renderTestList(result.tests)}
-        </section>
-        <section class="detail-block">
+        </section>` : ""}
+        ${show.request ? `<section class="detail-block">
           <h4>Request</h4>
-          ${renderRequestDetail(result)}
-        </section>
+          ${renderRequestDetail(result, show.headers)}
+        </section>` : ""}
+        ${show.headers ? `<section class="detail-block">
+          <h4>Response headers</h4>
+          ${renderDetailHeaders(result.headers)}
+        </section>` : ""}
+        ${show.logs ? `<section class="detail-block">
+          <h4>Logs</h4>
+          <pre class="detail-body detail-logs">${esc(logs)}</pre>
+        </section>` : ""}
       </div>
-      <section class="detail-block">
-        <h4>Response headers</h4>
-        ${renderHeaderTable(result.headers)}
-      </section>
-      <section class="detail-block">
+      ${show.body ? `<section class="detail-block detail-block-wide">
         <h4>Response body</h4>
         ${body}
-      </section>
-      <section class="detail-block">
-        <h4>Logs</h4>
-        <pre class="detail-body">${esc(logs)}</pre>
-      </section>
+      </section>` : ""}
     </div>`;
 }
 
@@ -5114,7 +5421,7 @@ async function saveRunReport() {
         at: Date.now(),
         collectionId: col?.id || "",
         collectionName: col?.name || "Collection",
-        results: maskDeep(state.runResults),
+        results: maskDeep(state.runResults, runnerSecrets()),
       }),
     });
     state.reports = [saved, ...state.reports].slice(0, REPORT_LIMIT);
@@ -5376,6 +5683,7 @@ async function deleteEnvironment() {
     if (state.activeEnvId === env.id) state.activeEnvId = null;
     await loadEnvironments();
     renderCurl();
+    loadCookies();
     hideModal("envModal");
     toast(`Deleted environment "${env.name}"`);
   } catch (err) {
@@ -5404,6 +5712,8 @@ async function saveEnvironment() {
     await loadEnvironments();
     state.activeEnvId = saved.id;
     renderEnvSelect();
+    renderCurl();
+    loadCookies();
     hideModal("envModal");
     toast(`Environment "${saved.name}" saved`);
   } catch (err) {
@@ -5583,12 +5893,46 @@ function renderEnvSelect() {
 /* ------------------------------------------------------------------ */
 async function importFile(file) {
   const text = await file.text();
-  let data;
-  try { data = JSON.parse(text); } catch { toast("That file is not valid JSON", true); return; }
+  let data = null;
+  try { data = JSON.parse(text); } catch { data = null; }
 
   if (data && Array.isArray(data.values)) { await importEnvironmentData(data); return; }
-  if (data && (Array.isArray(data.item) || data.info)) { await importCollectionData(data); return; }
-  toast("Unrecognised file: expected a Postman collection or environment", true);
+  if (data && (Array.isArray(data.item) || (data.info && !data.openapi && !data.swagger && !data.paths))) { await importCollectionData(data); return; }
+  // OpenAPI/Swagger (JSON or YAML) or any spec the server can convert.
+  if (data && (data.openapi || data.swagger || (data.paths && data.info))) {
+    await importSpecData(data, file.name);
+    return;
+  }
+  // Not JSON we recognise - try sending as spec text (YAML OpenAPI etc.)
+  await importSpecText(text, file.name);
+}
+
+async function importSpecData(data, name) {
+  try {
+    const result = await api("/api/import", {
+      method: "POST",
+      body: JSON.stringify({ collection: data, name: name || "" }),
+    });
+    await loadCollections();
+    await selectCollection(result.id);
+    toast(`Imported "${result.name}" (${result.requestCount} requests)`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function importSpecText(text, name) {
+  try {
+    const result = await api("/api/import", {
+      method: "POST",
+      body: JSON.stringify({ specText: text, name: name || "" }),
+    });
+    await loadCollections();
+    await selectCollection(result.id);
+    toast(`Imported "${result.name}" (${result.requestCount} requests)`);
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 async function importCollectionData(data) {
@@ -6340,6 +6684,11 @@ function wireEditor() {
   $("#reqVerifySsl").addEventListener("change", () => {
     writeRequestSettings({ verifySsl: $("#reqVerifySsl").checked });
   });
+  $("#reqSendCookies").addEventListener("change", () => {
+    writeRequestSettings({ sendCookies: $("#reqSendCookies").checked });
+  });
+  $("#refreshCookiesBtn").addEventListener("click", () => loadCookies());
+  $("#clearCookiesBtn").addEventListener("click", clearCookies);
   $("#codeLang").addEventListener("change", () => {
     const value = $("#codeLang").value;
     state.codeLang = CODE_LANGS.has(value) ? value : "curl";
@@ -6788,6 +7137,7 @@ function init() {
   $("#envSelect").addEventListener("change", (event) => {
     state.activeEnvId = event.target.value || null;
     renderCurl();
+    loadCookies();
   });
 
   $$("[data-close]").forEach((button) => {
@@ -6803,6 +7153,7 @@ function init() {
     .then(() => loadEnvironments())
     .then(() => loadTestData())
     .then(() => loadReports())
+    .then(() => loadCookies())
     .then(() => {
       if (state.collections.length) selectCollection(state.collections[0].id);
     })

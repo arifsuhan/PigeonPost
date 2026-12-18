@@ -125,8 +125,10 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 
 ## 6. Collection Runner and Reports
 
-- **Run collection** opens a window with every request in the active collection, all ticked. Untick requests you do not want, or use **Select all** / **Clear all**.
-- **Matrix checks:** when a saved test matrix links the active collection to a dataset used in the run, the window shows a note. For each dataset row, the runner checks the matching matrix cell and adds the result as a test. A cell with a 3-digit number (for example `200`) checks the status code. Any other text must appear in the response body. Empty cells do nothing. A failed check counts as a failed test, so it shows in the report and in **Retry failed**.
+- **Run collection** (top bar or **More → Run collection**) opens a window with every request in the active collection, all ticked. Untick requests you do not want, or use **Select all** / **Clear all**.
+- The **Collection** and **Environment** lists beside **Dataset use** choose the scope of the run. They default to the collection and environment selected in the main window, but can be changed without leaving the run window. Collection variables, environment variables, scripts, auth and cookie scope all come from the picked scope. Picking another collection rebuilds the request list.
+- The **...** menu on a collection has **Run collection**; the **...** menu on a folder has **Run folder**, which opens the same window with only that folder's requests (including subfolders).
+- **Matrix checks:** when a saved test matrix links the run collection to a dataset used in the run, the window shows a note. For each dataset row, the runner checks the matching matrix cell and adds the result as a test. A cell with a 3-digit number (for example `200`) checks the status code. Any other text must appear in the response body. Empty cells do nothing. A failed check counts as a failed test, so it shows in the report and in **Retry failed**.
 - **Dataset use:** choose how the run uses saved datasets:
   - **No dataset** (default) — each request runs once per repeat.
   - **Same dataset for all** — pick one dataset in the **Dataset** list. Each ticked request runs once per dataset row.
@@ -137,7 +139,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - **Delay (ms)** sets the wait time between requests. The default is 250 ms. The range is 0 to 5000 ms. There is no wait before the first request or after the last one.
 - Press **Run N requests** (or **Run N cases** with a dataset). The window shows:
   - a progress bar with a count,
-  - a live report table. Click a request row to expand all its request and response details (tests, request, headers, body and logs). Use **Expand all** / **Collapse all** to open or close every row,
+  - a live report table. Click a request row to expand its details. Use **Show** to pick **All details**, **Response only**, **Response + tests (no headers)** or **All except headers**. Use **Expand all** / **Collapse all** to open or close every row,
   - the current request's response while the run is active, with start and finish times. When the run ends, the current request panel hides and the result rows keep all request and response details in their expandable sections.
 - Each request run is one case. With a dataset, a `Row N` tag names the dataset row. With **Times** above 1, a `Repeat N` tag names the repeat. Click the row to see the row values in the request details.
 - **Stop** ends the run after the request in progress. The current request finishes. The next request does not start. The progress line adds **stopped**, and the results so far stay.

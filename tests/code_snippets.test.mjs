@@ -141,14 +141,14 @@ test("snippets cover binary file bodies", () => {
 
 test("request settings use defaults when missing and keep saved values", () => {
   const { requestSettings, buildCurlForRequest, buildRequest, state } = createApp().__mp;
-  assert.deepEqual(plain(requestSettings({})), { timeoutMs: 30000, followRedirects: true, verifySsl: true });
+  assert.deepEqual(plain(requestSettings({})), { timeoutMs: 30000, followRedirects: true, verifySsl: true, sendCookies: true });
   assert.deepEqual(
-    plain(requestSettings({ request: { settings: { timeoutMs: 1200, followRedirects: false, verifySsl: false } } })),
-    { timeoutMs: 1200, followRedirects: false, verifySsl: false },
+    plain(requestSettings({ request: { settings: { timeoutMs: 1200, followRedirects: false, verifySsl: false, sendCookies: false } } })),
+    { timeoutMs: 1200, followRedirects: false, verifySsl: false, sendCookies: false },
   );
   assert.deepEqual(
-    plain(requestSettings({ request: { settings: { timeoutMs: 10, followRedirects: "no", verifySsl: 0 } } })),
-    { timeoutMs: 30000, followRedirects: true, verifySsl: true },
+    plain(requestSettings({ request: { settings: { timeoutMs: 10, followRedirects: "no", verifySsl: 0, sendCookies: 0 } } })),
+    { timeoutMs: 30000, followRedirects: true, verifySsl: true, sendCookies: true },
   );
 
   state.activeCollection = {
@@ -157,7 +157,7 @@ test("request settings use defaults when missing and keep saved values", () => {
   state.collectionCache = {};
   state.runtimeVars = {};
   const built = buildRequest(RAW_ITEM, { baseUrl: "https://api.example.com", token: "secret", name: "Ada" });
-  assert.deepEqual(plain(built.settings), { timeoutMs: 5000, followRedirects: false, verifySsl: false });
+  assert.deepEqual(plain(built.settings), { timeoutMs: 5000, followRedirects: false, verifySsl: false, sendCookies: true });
   const curl = buildCurlForRequest(built);
   assert.ok(curl.includes("--max-time 5"));
   assert.ok(!curl.includes("--location"));
