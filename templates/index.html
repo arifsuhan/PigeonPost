@@ -17,6 +17,7 @@
 <body>
   <header class="topbar">
     <div class="brand">
+      <button id="sidebarToggleBtn" class="btn ghost sidebar-toggle" type="button" title="Hide sidebar (Ctrl+B)" aria-label="Show or hide the sidebar" aria-pressed="false">&#9776;</button>
       <span class="brand-mark">M</span>
       <span>Mini&nbsp;Postman</span>
     </div>
@@ -47,6 +48,7 @@
           <button id="historyBtn" class="menu-item" type="button">History</button>
           <button id="diffMoreBtn" class="menu-item" type="button">Check Diff</button>
           <button id="exportBtn" class="menu-item" type="button">Export…</button>
+          <button id="shortcutsBtn" class="menu-item" type="button">Keyboard shortcuts</button>
         </div>
       </div>
       <button id="themeToggleBtn" class="btn ghost" title="Switch between dark and light mode" aria-label="Toggle color theme">Light</button>
@@ -54,7 +56,7 @@
   </header>
 
   <main class="layout">
-    <aside class="sidebar">
+    <aside id="sidebar" class="sidebar">
       <div class="sidebar-head">
         <h2>Collection</h2>
         <button id="newCollectionBtn" class="btn small ghost" title="Create an empty collection">+ Collection</button>
@@ -66,6 +68,7 @@
       <div id="collectionTree" class="collection-tree">
         <p class="empty">Import a Postman collection or an OpenAPI/Swagger spec to get started.</p>
       </div>
+      <div id="sidebarResizer" class="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0" title="Drag to resize the sidebar. Double-click to reset."></div>
     </aside>
 
     <section class="workspace">
@@ -94,6 +97,7 @@
           </div>
           <button id="sendBtn" class="btn primary" title="Send this request (Ctrl+Enter)">Send</button>
           <button id="saveBtn" class="btn ghost" title="Save this request to its collection (Ctrl+S)">Save</button>
+          <span id="saveStatus" class="save-status" aria-live="polite" title="Changes save automatically"></span>
         </div>
 
         <div class="tabs" id="requestTabs">
@@ -811,6 +815,29 @@
       <div class="modal-foot">
         <button id="clearHistoryBtn" class="btn ghost danger" type="button">Clear history</button>
         <button class="btn primary" type="button" data-close="historyModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Keyboard shortcuts -->
+  <div id="shortcutsModal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Keyboard shortcuts</h3>
+        <button class="icon-btn" data-close="shortcutsModal">✕</button>
+      </div>
+      <div class="shortcut-list">
+        <div class="shortcut-row"><span>Send request</span><span><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span></div>
+        <div class="shortcut-row"><span>Save request</span><span><kbd>Ctrl</kbd> + <kbd>S</kbd></span></div>
+        <div class="shortcut-row"><span>Focus the URL</span><span><kbd>Ctrl</kbd> + <kbd>K</kbd></span></div>
+        <div class="shortcut-row"><span>Show or hide the sidebar</span><span><kbd>Ctrl</kbd> + <kbd>B</kbd></span></div>
+        <div class="shortcut-row"><span>Next open request</span><span><kbd>Alt</kbd> + <kbd>]</kbd></span></div>
+        <div class="shortcut-row"><span>Previous open request</span><span><kbd>Alt</kbd> + <kbd>[</kbd></span></div>
+        <div class="shortcut-row"><span>Close the open window</span><span><kbd>Esc</kbd></span></div>
+      </div>
+      <p class="hint">On macOS, use Cmd instead of Ctrl.</p>
+      <div class="modal-foot">
+        <button class="btn primary" type="button" data-close="shortcutsModal">Close</button>
       </div>
     </div>
   </div>

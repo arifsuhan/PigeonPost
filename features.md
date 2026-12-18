@@ -66,7 +66,9 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
 - **Full screen** opens the Tests or Pre-request editor in full screen. Press `Esc` or **Exit full screen** to go back.
 - **Insert starter tests** adds a starter test script. New requests get one automatically.
 - **Open tabs:** each request opens in its own tab. Click a tab to switch. Use ‹ / › to scroll the tab strip. Close a tab with ✕, or use **⋯** on the tab strip to close other tabs or all tabs. Clicking a tab from another collection switches the active collection to that tab's collection.
-- Changes save automatically to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately.
+- Changes save automatically to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. A small status label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed**.
+- **Sidebar:** drag the right edge of the sidebar to resize it (180 to 520px), double-click the edge to reset to 290px, or press the arrow keys on the focused edge. Use **☰** in the top bar or **Ctrl+B** to hide and show it. Width and open state save in `localStorage`.
+- **Keyboard shortcuts:** **Ctrl+Enter** sends, **Ctrl+S** saves, **Ctrl+K** focuses the URL, **Ctrl+B** toggles the sidebar, **Alt+]** / **Alt+[** switch open tabs, and **Esc** closes the open window. **More → Keyboard shortcuts** lists them. On macOS, use Cmd instead of Ctrl.
 
 ## 3. Environments and Variables
 
@@ -196,9 +198,10 @@ Open **More → History**.
 
 ## 10. Interface and Storage
 
-- **Keyboard shortcuts:** **Ctrl+Enter** (Cmd+Enter on macOS) sends the open request. **Ctrl+S** (Cmd+S on macOS) saves the open request. The browser save dialog does not open. Shortcuts are off while a modal window is open.
+- **Keyboard shortcuts:** **Ctrl+Enter** sends the open request, **Ctrl+S** saves it, **Ctrl+K** focuses the URL, **Ctrl+B** shows or hides the sidebar, and **Alt+]** / **Alt+[** switch open tabs. **Esc** closes the open window (it does not close a running collection run). On macOS, use Cmd instead of Ctrl. **More → Keyboard shortcuts** lists them. Shortcuts are off while a window is open, except Esc. The browser save dialog does not open.
+- **Save status:** a small label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed**.
 - **Theme:** **Light** / **Dark** button in the top bar. The choice is stored in `localStorage` (`mp-theme`). On first visit the app follows the OS colour scheme.
-- **Layout:** top bar, left sidebar with the collection tree, request pane above the response pane. Several areas stack in one column below 860 px wide.
+- **Layout:** top bar, left sidebar with the collection tree, request pane above the response pane. Drag the sidebar edge to resize it (180 to 520 px) or use **☰** / **Ctrl+B** to hide it. Several areas stack in one column below 860 px wide. Sidebar width (`mp-sidebar-width`) and open state (`mp-sidebar-collapsed`) are stored in `localStorage`.
 - **Toast messages** show short status messages and errors.
 - **Saved files:**
 

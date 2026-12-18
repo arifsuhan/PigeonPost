@@ -623,6 +623,7 @@ async function selectCollection(id) {
     renderTree();
     renderTabs();
     clearEditor();
+    if (!state.saveTimer) setSaveStatus("", "");
   } catch (err) {
     toast(err.message, true);
   }
@@ -1175,6 +1176,15 @@ async function activateTab(id) {
   renderTree();
   renderTabs();
   loadRequestIntoEditor(tab.item);
+  if (!state.saveTimer) setSaveStatus("Saved", "");
+}
+
+function switchOpenTab(delta) {
+  if (state.tabs.length < 2) return;
+  const index = state.tabs.findIndex((tab) => tab.id === state.activeTabId);
+  const start = index < 0 ? 0 : index;
+  const next = (start + delta + state.tabs.length) % state.tabs.length;
+  activateTab(state.tabs[next].id);
 }
 
 function closeTabs(ids) {
@@ -3112,6 +3122,13 @@ function syncHeaders() {
   markDirty();
 }
 
+function setSaveStatus(text, kind = "") {
+  const el = $("#saveStatus");
+  if (!el) return;
+  el.textContent = text;
+  el.className = "save-status" + (kind ? ` ${kind}` : "");
+}
+
 function cancelPendingSave() {
   clearTimeout(state.saveTimer);
   state.saveTimer = null;
@@ -3124,8 +3141,10 @@ function markDirty() {
   const col = state.activeCollection;
   if (!col) return;
   state.pendingSaveCol = col;
+  setSaveStatus("Unsaved", "dirty");
   state.saveTimer = setTimeout(() => {
     cancelPendingSave();
+    setSaveStatus("Saving…", "saving");
     saveCollection(col);
   }, 700);
 }
@@ -3146,13 +3165,16 @@ function flushPendingSave() {
 
 async function saveCollection(col = state.activeCollection) {
   if (!col) return false;
+  if (state.activeCollection?.id === col.id) setSaveStatus("Saving…", "saving");
   try {
     await api(`/api/collections/${col.id}`, {
       method: "PUT",
       body: JSON.stringify({ collection: col.raw }),
     });
+    if (state.activeCollection?.id === col.id) setSaveStatus("Saved", "saved");
     return true;
   } catch (err) {
+    if (state.activeCollection?.id === col.id) setSaveStatus("Save failed", "error");
     toast(`Save failed: ${err.message}`, true);
     return false;
   }
@@ -7739,9 +7761,128 @@ function wireMoreMenu() {
   });
 }
 
-/* Ctrl/Cmd+Enter sends the open request; Ctrl/Cmd+S saves it. */
+/* ---------------- Sidebar resize and collapse ---------------- */
+const SIDEBAR_MIN = 180;
+const SIDEBAR_MAX = 520;
+
+function clampSidebarWidth(width) {
+  const value = Number(width);
+  if (!Number.isFinite(value)) return 290;
+  return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(value)));
+}
+
+function applySidebarWidth(width) {
+  const clamped = clampSidebarWidth(width);
+  document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+  const resizer = $("#sidebarResizer");
+  if (resizer) {
+    resizer.setAttribute("aria-valuenow", String(clamped));
+    resizer.setAttribute("aria-valuemin", String(SIDEBAR_MIN));
+    resizer.setAttribute("aria-valuemax", String(SIDEBAR_MAX));
+  }
+  return clamped;
+}
+
+function currentSidebarWidth() {
+  try {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width");
+    const value = parseFloat(raw);
+    if (Number.isFinite(value) && value > 0) return value;
+  } catch { /* fall through */ }
+  return 290;
+}
+
+function applySidebarCollapsed(collapsed) {
+  const layout = $(".layout");
+  if (layout) layout.classList.toggle("sidebar-collapsed", collapsed);
+  const btn = $("#sidebarToggleBtn");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(collapsed));
+    btn.title = collapsed ? "Show sidebar (Ctrl+B)" : "Hide sidebar (Ctrl+B)";
+  }
+}
+
+function toggleSidebar() {
+  const layout = $(".layout");
+  if (!layout) return;
+  const next = !layout.classList.contains("sidebar-collapsed");
+  applySidebarCollapsed(next);
+  try { localStorage.setItem("mp-sidebar-collapsed", next ? "1" : "0"); } catch { /* storage unavailable */ }
+}
+
+function wireSidebarResize() {
+  let stored = null;
+  let collapsed = false;
+  try {
+    stored = localStorage.getItem("mp-sidebar-width");
+    collapsed = localStorage.getItem("mp-sidebar-collapsed") === "1";
+  } catch { /* storage unavailable */ }
+  applySidebarWidth(stored || 290);
+  applySidebarCollapsed(collapsed);
+
+  const resizer = $("#sidebarResizer");
+  const layout = $(".layout");
+  if (!resizer || !layout) return;
+  let dragging = false;
+  const start = (event) => {
+    if (layout.classList.contains("sidebar-collapsed")) return;
+    if (event.button && event.button !== 0) return;
+    dragging = true;
+    event.preventDefault();
+    resizer.classList.add("dragging");
+    document.body.classList.add("sidebar-resizing");
+  };
+  const move = (event) => {
+    if (!dragging) return;
+    const left = layout.getBoundingClientRect().left;
+    const width = applySidebarWidth(event.clientX - left);
+    try { localStorage.setItem("mp-sidebar-width", String(width)); } catch { /* storage unavailable */ }
+  };
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove("dragging");
+    document.body.classList.remove("sidebar-resizing");
+  };
+  resizer.addEventListener("pointerdown", start);
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", end);
+  document.addEventListener("pointercancel", end);
+  window.addEventListener("blur", end);
+  resizer.addEventListener("dblclick", () => {
+    const width = applySidebarWidth(290);
+    try { localStorage.setItem("mp-sidebar-width", String(width)); } catch { /* storage unavailable */ }
+  });
+  resizer.addEventListener("keydown", (event) => {
+    if (layout.classList.contains("sidebar-collapsed")) return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowLeft" ? -16 : 16;
+    const width = applySidebarWidth(currentSidebarWidth() + delta);
+    try { localStorage.setItem("mp-sidebar-width", String(width)); } catch { /* storage unavailable */ }
+  });
+}
+
+/* Ctrl/Cmd+Enter sends; Ctrl/Cmd+S saves; Ctrl/Cmd+K focuses the URL;
+   Ctrl/Cmd+B toggles the sidebar; Alt+] / Alt+[ switch tabs; Esc closes a window. */
 function wireShortcuts() {
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && anyModalOpen()) {
+      const open = $$(".modal").filter((modal) => !modal.hidden).pop();
+      if (open) closeModal(open.id);
+      return;
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (anyModalOpen()) return;
+      if (event.key === "]" || event.code === "BracketRight") {
+        event.preventDefault();
+        switchOpenTab(1);
+      } else if (event.key === "[" || event.code === "BracketLeft") {
+        event.preventDefault();
+        switchOpenTab(-1);
+      }
+      return;
+    }
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
     if (anyModalOpen()) return;
     const key = event.key.toLowerCase();
@@ -7751,6 +7892,13 @@ function wireShortcuts() {
     } else if (key === "s") {
       event.preventDefault();
       saveCurrentRequest();
+    } else if (key === "k") {
+      event.preventDefault();
+      const input = $("#urlInput");
+      if (input) { input.focus(); input.select(); }
+    } else if (key === "b") {
+      event.preventDefault();
+      toggleSidebar();
     }
   });
 }
@@ -7765,7 +7913,9 @@ function init() {
   wireResponseTools();
   wireTheme();
   wireResponseSide();
+  wireSidebarResize();
   wireShortcuts();
+  setSaveStatus("");
   window.addEventListener("pagehide", flushPendingSave);
   window.addEventListener("beforeunload", flushPendingSave);
 
@@ -7860,6 +8010,8 @@ function init() {
   $("#starterTestsBtn").addEventListener("click", insertStarterTests);
 
   wireMoreMenu();
+  $("#sidebarToggleBtn").addEventListener("click", toggleSidebar);
+  $("#shortcutsBtn").addEventListener("click", () => showModal("shortcutsModal"));
   $("#testDataBtn").addEventListener("click", openTestData);
   $("#testMatrixBtn").addEventListener("click", openTestMatrix);
   $("#historyBtn").addEventListener("click", openHistory);

@@ -124,6 +124,9 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Delete a request or folder | **⋯** beside the request or folder row → **Delete request** / **Delete folder** |
 | Collapse / expand a folder | Click the folder row, or use **Expand all** / **Collapse all** above the tree to open or close every folder |
 | Switch dark / light mode | **Light** / **Dark** button in the top bar |
+| Resize or hide the sidebar | Drag the right edge of the sidebar to change its width; double-click the edge to reset to 290px. Use the **☰** button or **Ctrl+B** to hide or show the sidebar. The width and open state are remembered in `localStorage` |
+| See save status | The small label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed** |
+| Use keyboard shortcuts | **Ctrl+Enter** sends the open request, **Ctrl+S** saves it, **Ctrl+K** focuses the URL, **Ctrl+B** hides or shows the sidebar, **Alt+]** / **Alt+[** switch tabs, and **Esc** closes the open window. **More → Keyboard shortcuts** shows this list. On macOS, use Cmd instead of Ctrl |
 | Move the response pane | **Right** / **Bottom** button in the response header — puts the response beside the request or below it. The choice is remembered in `localStorage` (`mp-response-side`). Below 860px wide the response always stays below |
 | Change method / URL | Top request bar |
 | Edit headers | **Headers** tab |
@@ -171,7 +174,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Export results | **Export JSON** / **Export HTML** / **Export CSV** in the report window. The export covers the report on screen: the live result or the selected saved run. JSON and HTML have the request details, tests, response headers and response body for each request. CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error |
 | Manage variables | **Environment** dropdown + **Edit**. Tick **Secret** on a row to show its value as a password field and replace it with `[secret]` in the runner report, saved reports, exports and history. Exported secret values are empty with type `secret` |
 
-Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Cookies go to `data/cookies.json`, with one jar per environment and one for **Global**. OAuth 2 tokens go to `data/tokens.json`, with one scope per environment and one for **Global**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
+Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Cookies go to `data/cookies.json`, with one jar per environment and one for **Global**. OAuth 2 tokens go to `data/tokens.json`, with one scope per environment and one for **Global**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme. The sidebar width and open state are stored in `localStorage` (`mp-sidebar-width`, `mp-sidebar-collapsed`).
 
 ### Test data modes
 
@@ -203,7 +206,7 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 
 ```
 .
-├── app.py                 # Flask routes: import, execute proxy, environments, test data, history, reports
+├── app.py                 # Flask routes: import, execute proxy, environments, cookies, OAuth 2 tokens, test data, history, reports
 ├── requirements.txt
 ├── features.md            # Product/spec notes
 ├── templates/
@@ -307,7 +310,7 @@ The Flask process makes the outbound call, not the browser — confirm the host 
 The imported collection has no `test` event, or the script wasn't saved. Add `pm.test(...)` in the **Tests** tab and run again.
 
 **Imported collection is missing requests**
-Only Postman Collection **v2.0/v2.1** format is supported. Re-export from Postman choosing v2.1.
+For Postman files, only Collection **v2.0/v2.1** format is supported. Re-export from Postman choosing v2.1. For API specs, use OpenAPI 3.x or Swagger 2.0 JSON/YAML.
 
 **Changes don't persist**
 Writes go to `data/`. Verify the directory is writable and not excluded by your filesystem.
