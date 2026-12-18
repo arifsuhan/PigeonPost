@@ -7,6 +7,7 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
 ## 1. Collections
 
 - **Import** Postman collections in v2.0 or v2.1 JSON format, by file picker or JSON payload.
+- **OpenAPI / Swagger import:** import an OpenAPI 3.x or Swagger 2.0 JSON/YAML spec by file or pasted text. Requests group into folders by tag. The converter uses server URLs and server variable defaults for `baseUrl` (relative URLs start at `http://localhost`), resolves local `$ref` values for parameters, request bodies and schemas, fills examples from media examples, schema defaults, enums, formats and `allOf` / `oneOf` / `anyOf`, reads path/query/header/cookie parameters (optional empty query params are disabled and left out of the raw URL), builds JSON, urlencoded, multipart form-data and binary bodies, and maps security schemes to auth: Bearer, Basic, API key (header, query or cookie) and OAuth 2 flows (Authorization Code, Client Credentials or Password). An operation with `security: []` gets **No auth** even when the collection has auth.
 - **Create** an empty collection with **+ Collection**.
 - **Rename** a collection with ✎, and **delete** it with ✕ in the sidebar.
 - **Folders** nest to any depth. Add a folder with **+ Folder** or the **+** on a folder row. Click a folder to collapse or expand it. Use **Expand all** / **Collapse all** above the tree to open or close every folder in the collection.
@@ -18,6 +19,8 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - Folders also have **Rename folder**, **Folder settings…** and **Delete folder**.
 - **Drag and drop:** drag a request or folder row to change its order or its folder. Drop on the top or bottom edge of a row to put it before or after that row. Drop on the middle of a folder row, or on the open space of a folder, to put it inside the folder. Drop on empty tree space to put it at the end of the collection. A folder cannot go into itself or into its own folders. Drag is off while the **Find a request** filter is set.
 - **Create a request** with **+ Request**. Type the method, URL, headers and body in the form, or switch to **Import cURL** and paste a `curl` command.
+- **Import cURL:** use **Import** in the top bar to paste one or more cURL commands or pick a `.sh` / `.txt` file, or use **⋯ → Import cURL…** on a collection or folder row. Multiple commands split on new lines, `;` or `&&`; `#` comments are ignored. The parser reads `-X`, `-H`, `--url`, `-d` / `--data-raw` / `--data-binary` / `--data-urlencode`, `--json`, `-u`, `--oauth2-bearer`, `-F`, `--form-string`, `-b`, `-A`, `-e`, `-L`, `-k`, `-m`, `--compressed`, `--head` and `--option=value` forms. `-L`, `-k` and `-m` set the request options.
+- **Export as cURL:** use **⋯ → Export as cURL** on a request, folder or collection row, or **More → Export…** → **Open request** / **Active collection**. The file is one `.sh` script with a comment for each request. Importing that file again gives the same method, URL, headers, body and request options.
 - **Export** one or more collections and environments as Postman JSON files from **More → Export…**.
 - **Find a request:** type in the **Find a request** box above the tree. Only requests with a matching name show. Folders with no match hide. Collapsed folders open while the filter is set. The filter clears when you switch collection.
 
@@ -33,7 +36,8 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **Bearer token** — sends `Authorization: Bearer <token>`.
   - **Basic auth** — sends `Authorization: Basic <username:password>`.
   - **API key** — sends a key and value in a header or in the URL query.
-  - **OAuth 2 token** — sends a saved access token as `Authorization: Bearer <token>`.
+  - **OAuth 2.0** — gets an access token from the provider and sends it in the `Authorization` header. Pick a grant type: **Authorization Code**, **Client Credentials** or **Password**. Fill the access token URL, client ID, client secret and scope. Authorization Code also uses the authorization URL, an optional redirect URI and **Use PKCE (S256)** (on by default). **Client authentication** sends the client secret in the body or as a Basic auth header. Password grant also uses the username and password. The optional **Static access token** field sends that token and skips the flow.
+  - **OAuth 2.0 token buttons:** **Authorize** opens the provider sign-in page and saves the token when the provider sends the redirect back to `/oauth/callback`. **Get token** fetches a token for Client Credentials and Password. **Refresh token** uses the saved refresh token. **Clear token** deletes the token. The status line shows the token preview, expiry and if a refresh token is saved. If a token expires within 30 seconds, the next request refreshes it or fetches a new one. Tokens are saved per environment, or in **Global** when no environment is active. Client secrets, passwords and tokens are masked with `[secret]` in reports, history and check diff. Exported collections have empty client secret, password and token fields.
   Values can use `{{variables}}`. The same auth applies to **Send**, **Run collection**, the **cURL** tab, `pm.sendRequest` and the request saved to **History**. Imported request auth shows in this tab and can be edited.
 - **Collection variables:** open **Settings** above the tree. The collection editor has a **Collection variables** list of name/value rows. Use a name in a request as `{{name}}`. An environment variable with the same name wins. The values apply to Send, Run collection, the Code tab and scripts. Tick **Secret** on a row to hide its value. See **Environments and Variables** for what masking does.
 - **Collection and folder auth/scripts:** open **Settings** above the tree, or **Folder settings…** in a folder's **⋯** menu. Each collection and folder can have auth, a Pre-request script and a Tests script. Requests inside inherit them:
@@ -52,10 +56,12 @@ A local API testing tool. Flask serves one web page at `http://127.0.0.1:5000` a
   - **Timeout (ms)** — 100 to 300000, default 30000.
   - **Follow redirects** — on by default. Turn it off to get the 3xx response itself.
   - **Verify SSL** — on by default. Turn it off to accept self-signed certificates.
+  - **Send cookies** — on by default. Turn it off to send the request without cookies and skip saving cookies from the response.
   They are saved with the request, so they stay after reload, export and import. They apply to **Send**, **Run collection**, `pm.sendRequest` and history copies.
+- **Cookie jar:** open the **Settings** tab. The **Cookie jar** panel lists the cookies saved for the active environment, or **Global (no environment)** when no environment is active. Each row shows the name, value, domain, path, flags and expiry. **Refresh** reloads the list. **Clear cookies** removes all cookies for that scope. Responses save their cookies after **Send**, **Run collection** and `pm.sendRequest`, and matching cookies go with later requests. Each environment has its own jar. Deleting an environment also deletes its cookies.
 - **Examples tab:** saved responses for the open request. Press **Save example** above the response to copy the current response onto the request, then give it a name. Each example shows its status, time, date and body, with a **Headers** list you can open. **Delete** removes the example. Examples save with the collection and stay with the request after reload, export, import and **Duplicate request**. You can save an example only for a response from the open request.
 - **Check Diff:** press **Diff** beside **Save example**, or open **More → Check Diff** to compare any two requests in the active collection. Each side has its own **Request** list and **Response** list. A response can be a saved example, the current response (when it belongs to that request), a response from **Run live**, or **Manual text (paste)…** to paste any text (plain text, JSON, XML) and compare it. When a side uses manual text, the window compares only the text. **Run left live** / **Run right live** sends that side's request and adds its response to the list; run it again to compare two live responses. The window compares the request (method, URL, headers and body) and the response (status, headers and body). JSON bodies are pretty-printed first. Removed lines are red on the left, added lines are green on the right. **⇄ Swap sides** exchanges the two sides. Secret values are masked with `[secret]`.
-- **Code tab:** pick **cURL**, **JavaScript (fetch)** or **Python (requests)**. The snippet shows the request with the active environment, request options, auth, headers and body resolved. **Copy** puts it on the clipboard. For form-data and binary bodies, the snippet includes the fields and notes for file data.
+- **Code tab:** pick **cURL**, **JavaScript (fetch)** or **Python (requests)**. The snippet shows the request with the active environment, request options, auth, headers and body resolved. For an OAuth 2.0 flow, the snippet uses `<access-token>` with a comment to replace it. **Copy** puts it on the clipboard. For form-data and binary bodies, the snippet includes the fields and notes for file data.
 - **Line numbers** show in Headers, Body, Tests, Pre-request and cURL. Long lines scroll sideways.
 - **Full screen** opens the Tests or Pre-request editor in full screen. Press `Esc` or **Exit full screen** to go back.
 - **Insert starter tests** adds a starter test script. New requests get one automatically.
@@ -95,7 +101,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 
 **JSON schema check** supports `type` (with `integer`), `enum`, `required`, `properties`, `items`, `minimum` and `maximum`.
 
-**Chained requests:** `pm.sendRequest` accepts a URL string or an object with `url`, `method`, `header`, `body` and `auth`. It sends through the same proxy and uses the active variables and inherited auth. The callback runs before the script finishes, and variable values it sets are available to later requests. The script waits for pending `pm.sendRequest` calls before it ends.
+**Chained requests:** `pm.sendRequest` accepts a URL string or an object with `url`, `method`, `header`, `body` and `auth`. It sends through the same proxy and uses the active variables, inherited auth and active cookie scope. It saves cookies it receives. The callback runs before the script finishes, and variable values it sets are available to later requests. The script waits for pending `pm.sendRequest` calls before it ends.
 
 **Limits:**
 - The `pm` object is not available in Test data scripts.
@@ -108,7 +114,8 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
   - follows redirects,
   - uses the request **Timeout (ms)** option for the read timeout (default 30000 ms) and a connect timeout of up to 10 seconds,
   - follows redirects and checks SSL unless the request **Settings** turn them off,
-  - strips line breaks and surrounding spaces from header values.
+  - strips line breaks and surrounding spaces from header values,
+  - sends cookies from the active cookie scope and saves the cookies from each response (including redirects) when **Send cookies** is on.
 - Request auth from the **Auth** tab, or inherited from a collection or folder, is applied to requests: Bearer token, Basic auth, API key (in header or query), and OAuth 2 access token.
 - Request bodies can be raw text, x-www-form-urlencoded, multipart form-data with file uploads, or a binary file. The proxy sends multipart bodies with the correct boundary.
 - The response pane shows:
@@ -126,7 +133,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 ## 6. Collection Runner and Reports
 
 - **Run collection** (top bar or **More → Run collection**) opens a window with every request in the active collection, all ticked. Untick requests you do not want, or use **Select all** / **Clear all**.
-- The **Collection** and **Environment** lists beside **Dataset use** choose the scope of the run. They default to the collection and environment selected in the main window, but can be changed without leaving the run window. Collection variables, environment variables, scripts, auth and cookie scope all come from the picked scope. Picking another collection rebuilds the request list.
+- The **Collection** and **Environment** lists beside **Dataset use** choose the scope of the run. They default to the collection and environment selected in the main window, but can be changed without leaving the run window. Collection variables, environment variables, scripts, auth and cookie scope all come from the picked scope. Cookies captured during the run save to the picked environment's jar, or to **Global** when no environment is picked. Picking another collection rebuilds the request list.
 - The **...** menu on a collection has **Run collection**; the **...** menu on a folder has **Run folder**, which opens the same window with only that folder's requests (including subfolders).
 - **Matrix checks:** when a saved test matrix links the run collection to a dataset used in the run, the window shows a note. For each dataset row, the runner checks the matching matrix cell and adds the result as a test. A cell with a 3-digit number (for example `200`) checks the status code. Any other text must appear in the response body. Empty cells do nothing. A failed check counts as a failed test, so it shows in the report and in **Retry failed**.
 - **Dataset use:** choose how the run uses saved datasets:
@@ -202,6 +209,8 @@ Open **More → History**.
 | `data/testdata.json` | Datasets and matrices |
 | `data/history.json` | Recent sent requests (last 50) |
 | `data/reports.json` | Saved run reports (last 10) |
+| `data/cookies.json` | Cookie jar for each environment and for **Global** |
+| `data/tokens.json` | OAuth 2 tokens for each environment and for **Global** |
 
 The `data/` folder is created on the first write and is ignored by git. Each file is saved with a temp-file write and a rename, and the last good copy stays as `<name>.json.bak`. If a file is broken, the app reads the backup copy.
 

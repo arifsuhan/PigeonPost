@@ -56,6 +56,7 @@ const state = {
   tabs: [],                   // open requests: { id, collectionId, collectionName, item }
   activeTabId: null,
   tabSeq: 0,
+  curlImportTarget: null,     // folder target for the next cURL import: { folderPath, label } | null
   scopeTarget: null,          // collection or folder being edited in scopeModal
   scopeTargetIsCollection: false, // show the collection variables rows
   scopeDraft: null,           // { auth, event, variable } draft for that scope
@@ -64,6 +65,7 @@ const state = {
   responseMatchIndex: 0,      // current search match
   responseMatches: 0,         // total search matches
   cookies: [],                // cookies for the active env scope
+  oauthTokens: new Map(),     // fingerprint -> { accessToken, expiresAt, tokenType }
   codeLang: "curl",           // snippet language in the Code tab
   diffLeftRequest: null,      // request picked on the left side of Check Diff
   diffRightRequest: null,     // request picked on the right side of Check Diff
@@ -403,7 +405,23 @@ function isSecretVar(entry) {
   return Boolean(entry && (entry.secret === true || entry.type === "secret"));
 }
 
-/* Current values of secret variables in a collection and environment. */
+/* OAuth 2 secret fields (secret, password, token) on any scope or request. */
+function collectOAuthSecrets(node, vars, out) {
+  if (!node || typeof node !== "object") return;
+  for (const auth of [node.auth, node.request?.auth]) {
+    if (auth?.type !== "oauth2") continue;
+    for (const key of ["clientSecret", "password", "accessToken"]) {
+      const raw = String(authFieldValue(auth, "oauth2", key) ?? "");
+      if (!raw || /^\{\{[^{}]+\}\}$/.test(raw)) continue;
+      const resolved = resolveVars(raw, vars || {});
+      if (raw.length >= 3) out.add(raw);
+      if (resolved.length >= 3) out.add(resolved);
+    }
+  }
+  for (const child of node.item || []) collectOAuthSecrets(child, vars, out);
+}
+
+/* Current values of secret variables, OAuth secrets and cached OAuth tokens. */
 function secretValuesFor(collection = null, env = null) {
   const keys = new Set();
   for (const entry of collection?.raw?.variable || []) {
@@ -412,13 +430,16 @@ function secretValuesFor(collection = null, env = null) {
   for (const entry of env?.values || []) {
     if (entry?.key && entry.enabled !== false && isSecretVar(entry)) keys.add(entry.key);
   }
-  if (!keys.size) return [];
-  const vars = collectVarsFor(null, collection, env);
   const values = new Set();
+  const vars = collectVarsFor(null, collection, env);
   for (const key of keys) {
     if (!Object.prototype.hasOwnProperty.call(vars, key)) continue;
     const value = String(vars[key] ?? "");
     if (value.length >= 3) values.add(value);
+  }
+  if (collection?.raw) collectOAuthSecrets(collection.raw, vars, values);
+  for (const token of state.oauthTokens?.values?.() || []) {
+    if (token?.accessToken && String(token.accessToken).length >= 3) values.add(String(token.accessToken));
   }
   return [...values].sort((a, b) => b.length - a.length);
 }
@@ -521,6 +542,8 @@ function renderCollectionList() {
 
   const menu = buildItemMenu(`collection "${col.name}"`, [
     { label: "Run collection", run: () => openRunner() },
+    { label: "Import cURL\u2026", run: () => openImportModal(null) },
+    { label: "Export as cURL", run: () => exportCollectionCurl(col) },
     { label: "Rename collection", run: renameCollection },
     { label: "Delete collection", danger: true, run: () => deleteCollection(col.id, col.name) },
   ]);
@@ -751,6 +774,7 @@ function renderItems(items, depth, container, path, query = "") {
         { label: "Rename request", run: () => renameRequest(item) },
         { label: "Duplicate request", run: () => duplicateRequest(item) },
         { label: "Move to folder\u2026", run: () => openMoveRequest(item) },
+        { label: "Export as cURL", run: () => exportRequestCurl(item) },
         { label: "Delete request", danger: true, run: () => deleteRequest(item) },
       ]));
       if (!query) wireTreeDrag(rowWrap, rowWrap, item, "request");
@@ -808,6 +832,8 @@ function renderFolder(folder, depth, container, path, query = "") {
       }),
     },
     { label: "Rename folder", run: () => renameFolder(folder) },
+    { label: "Import cURL\u2026", run: () => openImportModal({ folderPath: folderIndexPath(state.activeCollection?.raw?.item || [], folder), label: folder.name || "Folder" }) },
+    { label: "Export as cURL", run: () => exportFolderCurl(folder) },
     { label: "Folder settings\u2026", run: () => openScopeSettings(folder, `Folder: ${folder.name || "Folder"}`) },
     { label: "Delete folder", danger: true, run: () => deleteFolder(folder) },
   ]));
@@ -1202,6 +1228,18 @@ function itemsAtPath(rootItems, indexes) {
   return items;
 }
 
+function folderIndexPath(items, target, trail = []) {
+  for (let index = 0; index < (items || []).length; index += 1) {
+    const node = items[index];
+    if (!Array.isArray(node?.item)) continue;
+    const next = [...trail, index];
+    if (node === target) return next;
+    const found = folderIndexPath(node.item, target, next);
+    if (found) return found;
+  }
+  return null;
+}
+
 function collectFolders(items, path = [], depth = 0, out = []) {
   (items || []).forEach((item, index) => {
     if (!Array.isArray(item.item)) return;
@@ -1540,21 +1578,101 @@ function basicAuthValue(credentials) {
   }
 }
 
+const CURL_VALUE_OPTIONS = new Set([
+  "-X", "--request", "-H", "--header", "-d", "--data", "--data-raw", "--data-binary",
+  "--data-ascii", "--data-urlencode", "--json", "-u", "--user", "--url", "-A", "--user-agent",
+  "-b", "--cookie", "-e", "--referer", "-F", "--form", "--form-string", "--oauth2-bearer",
+  "-m", "--max-time",
+]);
+
+/* Split pasted text into separate cURL commands. Ignores # comments. */
+function splitCurlCommands(input) {
+  const text = String(input || "");
+  const commands = [];
+  let current = "";
+  let quote = null;
+  const push = () => {
+    const trimmed = current.trim().replace(/^\$\s+/, "");
+    if (trimmed && /^curl(?:\s|$)/i.test(trimmed)) commands.push(trimmed);
+    current = "";
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote === "'") {
+      current += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      current += ch;
+      if (ch === "\\" && i + 1 < text.length) { current += text[i + 1]; i += 1; continue; }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; current += ch; continue; }
+    if (ch === "\\") {
+      const next = text[i + 1];
+      if (next === undefined) { current += ch; continue; }
+      if (next === "\n" || (next === "\r" && text[i + 2] === "\n")) {
+        current += " ";
+        i += next === "\r" ? 2 : 1;
+        continue;
+      }
+      current += ch + next;
+      i += 1;
+      continue;
+    }
+    if (ch === "#" && (current.trim() === "" || /\s$/.test(current))) {
+      while (i < text.length && text[i] !== "\n") i += 1;
+      current += " ";
+      continue;
+    }
+    if (ch === "\n" || ch === "\r" || ch === ";" || (ch === "&" && text[i + 1] === "&")) {
+      if (ch === "&") i += 1;
+      push();
+      continue;
+    }
+    current += ch;
+  }
+  push();
+  return commands;
+}
+
 function parseCurl(input) {
-  const text = String(input || "").trim();
+  const text = String(input || "").trim().replace(/^\$\s+/, "");
   if (!text) throw new Error("Paste a cURL command first");
   if (!/^curl(\s|$)/i.test(text)) throw new Error("Command must start with curl");
 
-  const tokens = shellSplit(text);
+  let tokens = shellSplit(text);
   tokens.shift();
+  // Accept --option=value as --option value for value options.
+  const splitTokens = [];
+  for (const token of tokens) {
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      if (eq > 2 && CURL_VALUE_OPTIONS.has(token.slice(0, eq))) {
+        splitTokens.push(token.slice(0, eq), token.slice(eq + 1));
+        continue;
+      }
+    }
+    splitTokens.push(token);
+  }
+  tokens = splitTokens;
 
   let method = "";
   let url = "";
   let body = "";
-  let user = "";
+  let forms = [];
+  let followRedirects = false;
+  let verifySsl = true;
+  let timeoutMs = DEFAULT_REQUEST_SETTINGS.timeoutMs;
   const headers = [];
-  const forms = [];
   const valueAfter = (index) => tokens[index + 1] ?? "";
+  const hasHeader = (name) => headers.some((header) => header.key.toLowerCase() === name.toLowerCase());
+  const addDefaultHeader = (name, value) => {
+    if (!hasHeader(name)) headers.push({ key: name, value });
+  };
+  const addBody = (value) => { body = body ? `${body}&${value}` : value; };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
@@ -1562,13 +1680,42 @@ function parseCurl(input) {
     if (token === "-X" || token === "--request") { method = valueAfter(i); i += 1; continue; }
     if (/^-X./.test(token)) { method = token.slice(2); continue; }
     if (token === "-H" || token === "--header") { addHeaderEntry(headers, valueAfter(i)); i += 1; continue; }
-    if (["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json"].includes(token)) {
-      const value = valueAfter(i);
+    if (token === "--json") {
+      addBody(valueAfter(i));
       i += 1;
-      body = body ? `${body}&${value}` : value;
+      addDefaultHeader("Content-Type", "application/json");
+      addDefaultHeader("Accept", "application/json");
       continue;
     }
-    if (token === "-u" || token === "--user") { user = valueAfter(i); i += 1; continue; }
+    if (["-d", "--data", "--data-raw", "--data-binary", "--data-ascii"].includes(token)) {
+      addBody(valueAfter(i));
+      i += 1;
+      continue;
+    }
+    if (token === "--data-urlencode") {
+      let value = valueAfter(i);
+      i += 1;
+      const eq = value.indexOf("=");
+      if (eq >= 0) {
+        const left = value.slice(0, eq);
+        const right = value.slice(eq + 1);
+        value = `${left}=${encodeURIComponent(right)}`;
+      } else {
+        value = encodeURIComponent(value);
+      }
+      addBody(value);
+      continue;
+    }
+    if (token === "-u" || token === "--user") {
+      addDefaultHeader("Authorization", basicAuthValue(valueAfter(i)));
+      i += 1;
+      continue;
+    }
+    if (token === "--oauth2-bearer") {
+      addDefaultHeader("Authorization", `Bearer ${valueAfter(i)}`);
+      i += 1;
+      continue;
+    }
     if (token === "--url") { url = valueAfter(i); i += 1; continue; }
     if (token === "-A" || token === "--user-agent") { addHeaderEntry(headers, `User-Agent: ${valueAfter(i)}`); i += 1; continue; }
     if (token === "-b" || token === "--cookie") { addHeaderEntry(headers, `Cookie: ${valueAfter(i)}`); i += 1; continue; }
@@ -1579,10 +1726,20 @@ function parseCurl(input) {
       const eq = value.indexOf("=");
       if (eq > 0) {
         const key = value.slice(0, eq);
-        const rawValue = value.slice(eq + 1);
+        let rawValue = value.slice(eq + 1);
         if (token !== "--form-string" && rawValue.startsWith("@")) {
+          let contentType = "";
+          const semi = rawValue.indexOf(";");
+          if (semi >= 0) {
+            const meta = rawValue.slice(semi + 1);
+            rawValue = rawValue.slice(0, semi);
+            const typeMatch = /(?:^|;)\s*type=([^;]+)/i.exec(meta);
+            if (typeMatch) contentType = typeMatch[1].trim();
+          }
           const src = rawValue.slice(1);
-          forms.push({ key, type: "file", src, fileName: src.split(/[\\/]/).pop() || "file" });
+          const field = { key, type: "file", src, fileName: src.split(/[\\/]/).pop() || "file" };
+          if (contentType) field.contentType = contentType;
+          forms.push(field);
         } else {
           forms.push({ key, type: "text", value: rawValue });
         }
@@ -1590,20 +1747,82 @@ function parseCurl(input) {
       continue;
     }
     if (token === "-I" || token === "--head") { method = "HEAD"; continue; }
+    if (token === "-L" || token === "--location") { followRedirects = true; continue; }
+    if (token === "-k" || token === "--insecure") { verifySsl = false; continue; }
+    if (token === "--compressed") { addDefaultHeader("Accept-Encoding", "gzip, deflate, br"); continue; }
+    if (token === "-m" || token === "--max-time") {
+      const seconds = Number(valueAfter(i));
+      i += 1;
+      if (Number.isFinite(seconds) && seconds > 0) {
+        timeoutMs = Math.min(300000, Math.max(100, Math.round(seconds * 1000)));
+      }
+      continue;
+    }
+    if (token === "-G" || token === "--get") { method = "GET"; continue; }
     if (token.startsWith("-")) continue;
     if (!url) url = token;
   }
 
-  if (user) headers.push({ key: "Authorization", value: basicAuthValue(user) });
   if (!url) throw new Error("No URL found in the cURL command");
+
+  let bodyMode = "none";
+  const urlencoded = [];
+  const contentType = headers.find((header) => header.key.toLowerCase() === "content-type")?.value || "";
+  if (forms.length) {
+    bodyMode = "formdata";
+  } else if (body) {
+    if (/application\/x-www-form-urlencoded/i.test(contentType)) {
+      bodyMode = "urlencoded";
+      for (const pair of body.split("&")) {
+        if (!pair) continue;
+        const eq = pair.indexOf("=");
+        const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+        const rawValue = eq >= 0 ? pair.slice(eq + 1) : "";
+        let key = rawKey;
+        let value = rawValue;
+        try { key = decodeURIComponent(rawKey.replace(/\+/g, " ")); } catch { /* keep raw */ }
+        try { value = decodeURIComponent(rawValue.replace(/\+/g, " ")); } catch { /* keep raw */ }
+        urlencoded.push({ key, value });
+      }
+    } else {
+      bodyMode = "raw";
+    }
+  }
 
   return {
     method: (method || (body || forms.length ? "POST" : "GET")).toUpperCase(),
     url,
     headers,
     body,
-    bodyMode: forms.length ? "formdata" : "raw",
+    bodyMode,
     formdata: forms,
+    urlencoded,
+    settings: { timeoutMs, followRedirects, verifySsl },
+  };
+}
+
+/* Turn one parsed cURL spec into a request item. */
+function itemFromSpec(spec, fallbackName = "") {
+  const name = fallbackName || deriveRequestName(spec.url, spec.method);
+  const request = {
+    method: (spec.method || "GET").toUpperCase(),
+    header: (spec.headers || []).filter((header) => header.key),
+    url: spec.url,
+  };
+  if (spec.bodyMode === "formdata" && spec.formdata?.length) {
+    request.body = { mode: "formdata", formdata: spec.formdata };
+  } else if (spec.bodyMode === "urlencoded" && spec.urlencoded?.length) {
+    request.body = { mode: "urlencoded", urlencoded: spec.urlencoded };
+  } else if (spec.body) {
+    request.body = { mode: "raw", raw: spec.body };
+  }
+  if (spec.settings) {
+    request.settings = normalizeRequestSettings({ ...DEFAULT_REQUEST_SETTINGS, ...spec.settings });
+  }
+  return {
+    name,
+    request,
+    event: [{ listen: "test", script: { type: "text/javascript", exec: STARTER_TESTS.split("\n") } }],
   };
 }
 
@@ -1651,22 +1870,7 @@ function createRequestFromModal() {
   if (!items) { toast("That folder no longer exists", true); return; }
 
   const name = $("#newReqName").value.trim() || deriveRequestName(spec.url, spec.method);
-  const request = {
-    method: (spec.method || "GET").toUpperCase(),
-    header: (spec.headers || []).filter((header) => header.key),
-    url: spec.url,
-  };
-  if (spec.bodyMode === "formdata" && spec.formdata?.length) {
-    request.body = { mode: "formdata", formdata: spec.formdata };
-  } else if (spec.body) {
-    request.body = { mode: "raw", raw: spec.body };
-  }
-
-  const item = {
-    name,
-    request,
-    event: [{ listen: "test", script: { type: "text/javascript", exec: STARTER_TESTS.split("\n") } }],
-  };
+  const item = itemFromSpec(spec, name);
   items.push(item);
 
   hideModal("requestModal");
@@ -1915,7 +2119,7 @@ function inheritedScripts(item, listen) {
   return ordered.map((scope) => getScript(scope, listen)).filter((code) => code.trim());
 }
 
-function fillAuthFields(auth, type, fields, note, onWrite) {
+function fillAuthFields(auth, type, fields, note, onWrite, onRerender = null) {
   const field = (scope, key, label, { secret = false, placeholder = "" } = {}) => `
     <label class="auth-field">
       <span class="field-label">${esc(label)}</span>
@@ -1945,17 +2149,90 @@ function fillAuthFields(auth, type, fields, note, onWrite) {
     if (select) select.value = authFieldValue(auth, "apikey", "in") === "query" ? "query" : "header";
     note.textContent = "Adds the key to a request header or to the URL query.";
   } else if (type === "oauth2") {
-    fields.innerHTML = field("oauth2", "accessToken", "Access token", { secret: true, placeholder: "{{token}}" });
-    note.textContent = "Sends Authorization: Bearer <access token>.";
+    const grant = oauthGrantType(auth) || "authorization_code";
+    const isCode = grant === "authorization_code";
+    const isPassword = grant === "password";
+    const pkceRaw = String(authFieldValue(auth, "oauth2", "usePkce") ?? "true").toLowerCase();
+    const usePkce = !["false", "0", "no"].includes(pkceRaw);
+    const clientAuth = authFieldValue(auth, "oauth2", "clientAuth") === "header" ? "header" : "body";
+    const defaultRedirect = typeof location !== "undefined" && location.origin
+      ? `${location.origin}/oauth/callback`
+      : "";
+    fields.innerHTML = `
+      <div class="oauth-grid">
+        <label class="auth-field">
+          <span class="field-label">Grant type</span>
+          <select data-auth-key="grantType">
+            <option value="authorization_code">Authorization Code</option>
+            <option value="client_credentials">Client Credentials</option>
+            <option value="password">Password</option>
+          </select>
+        </label>
+        ${field("oauth2", "accessTokenUrl", "Access token URL", { placeholder: "https://auth.example.com/oauth/token" })}
+        ${isCode ? field("oauth2", "authUrl", "Authorization URL", { placeholder: "https://auth.example.com/oauth/authorize" }) : ""}
+        ${field("oauth2", "clientId", "Client ID")}
+        ${field("oauth2", "clientSecret", "Client secret", { secret: true })}
+        ${field("oauth2", "scope", "Scope", { placeholder: "read write" })}
+        ${isCode ? field("oauth2", "redirectUri", "Redirect URI", { placeholder: defaultRedirect || "http://127.0.0.1:5000/oauth/callback" }) : ""}
+        ${isCode ? `<label class="auth-check"><input type="checkbox" data-auth-key="usePkce" ${usePkce ? "checked" : ""} /><span>Use PKCE (S256)</span></label>` : ""}
+        <label class="auth-field">
+          <span class="field-label">Client authentication</span>
+          <select data-auth-key="clientAuth">
+            <option value="body">Send in request body</option>
+            <option value="header">Send as Basic auth header</option>
+          </select>
+        </label>
+        ${isPassword ? field("oauth2", "username", "Username") : ""}
+        ${isPassword ? field("oauth2", "password", "Password", { secret: true }) : ""}
+        ${field("oauth2", "accessToken", "Static access token (optional)", { secret: true, placeholder: "Leave empty to use the OAuth 2 flow" })}
+      </div>
+      <div class="oauth-panel">
+        <div class="oauth-status-line">
+          <span class="field-label">Access token</span>
+          <span class="meta oauth-status" data-oauth-status>Checking token…</span>
+        </div>
+        <div class="oauth-actions">
+          ${isCode
+            ? '<button class="btn small primary" type="button" data-oauth-action="authorize">Authorize</button>'
+            : '<button class="btn small primary" type="button" data-oauth-action="grant">Get token</button>'}
+          <button class="btn small ghost" type="button" data-oauth-action="refresh">Refresh token</button>
+          <button class="btn small ghost danger" type="button" data-oauth-action="clear">Clear token</button>
+        </div>
+        <p class="hint oauth-message" data-oauth-message></p>
+      </div>`;
+    const grantSelect = fields.querySelector("[data-auth-key='grantType']");
+    if (grantSelect) grantSelect.value = grant;
+    const clientAuthSelect = fields.querySelector("[data-auth-key='clientAuth']");
+    if (clientAuthSelect) clientAuthSelect.value = clientAuth;
+    note.textContent = "Gets an OAuth 2 access token and sends it in the Authorization header. A static access token turns the flow off.";
   } else {
     fields.innerHTML = '<p class="hint">No auth is added to this request.</p>';
     note.textContent = "";
   }
 
   fields.querySelectorAll("[data-auth-key]").forEach((input) => {
-    const eventName = input.tagName === "SELECT" ? "change" : "input";
-    input.addEventListener(eventName, () => onWrite(input.dataset.authKey, input.value));
+    const isCheck = input.type === "checkbox";
+    const isSelect = input.tagName === "SELECT";
+    const eventName = isCheck || isSelect ? "change" : "input";
+    input.addEventListener(eventName, () => {
+      onWrite(input.dataset.authKey, isCheck ? String(input.checked) : input.value);
+      if (type === "oauth2" && input.dataset.authKey === "grantType" && typeof onRerender === "function") {
+        onRerender();
+      }
+    });
   });
+  if (type === "oauth2") {
+    fields.querySelectorAll("[data-oauth-action]").forEach((button) => {
+      button.addEventListener("click", () => {
+        runOAuthAction(button.dataset.oauthAction, auth, fields);
+      });
+    });
+    fields.querySelectorAll("[data-auth-key]").forEach((input) => {
+      if (input.dataset.authKey === "grantType" || input.tagName === "SELECT" || input.type === "checkbox") return;
+      input.addEventListener("change", () => refreshOAuthStatusUi(fields, auth));
+    });
+    refreshOAuthStatusUi(fields, auth);
+  }
 }
 
 function authFieldValue(auth, scope, key) {
@@ -1970,8 +2247,303 @@ function setAuthFieldValue(auth, scope, key, value) {
   else auth[scope].push({ key, value });
 }
 
+/* ------------------------------------------------------------------ */
+/* OAuth 2.0                                                          */
+/* ------------------------------------------------------------------ */
+const OAUTH_FINGERPRINT_KEYS = [
+  "authUrl", "accessTokenUrl", "clientAuth", "clientId", "grantType",
+  "redirectUri", "scope", "usePkce",
+];
+
+function oauthFields(auth) {
+  const out = {};
+  for (const field of auth?.oauth2 || []) {
+    if (field && field.key) out[field.key] = field.value == null ? "" : String(field.value);
+  }
+  return out;
+}
+
+/* Must match the backend key so cached tokens line up. */
+function oauthFingerprint(auth) {
+  const fields = oauthFields(auth);
+  const pairs = OAUTH_FINGERPRINT_KEYS.map((key) => [key, fields[key] ?? ""]);
+  pairs.sort((a, b) => {
+    if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+    if (a[1] !== b[1]) return a[1] < b[1] ? -1 : 1;
+    return 0;
+  });
+  return JSON.stringify(pairs);
+}
+
+function oauthGrantType(auth) {
+  return String(oauthFields(auth).grantType || "authorization_code");
+}
+
+/* A flow is configured when there is no manual token and the grant needs an endpoint. */
+function oauthIsConfigured(auth) {
+  if (auth?.type !== "oauth2") return false;
+  const fields = oauthFields(auth);
+  if (fields.accessToken) return false;
+  const grant = fields.grantType || "authorization_code";
+  if (grant === "client_credentials" || grant === "password") return Boolean(fields.accessTokenUrl);
+  return Boolean(fields.authUrl && fields.accessTokenUrl);
+}
+
+function oauthScopeId(scopeId = null) {
+  return scopeId || state.activeEnvId || "__global__";
+}
+
+/* Fill {{variables}} in OAuth fields before the request goes to the server. */
+function oauthResolveAuth(auth, vars = null) {
+  if (auth?.type !== "oauth2") return auth;
+  const oauth2 = (auth.oauth2 || []).map((field) => ({
+    ...field,
+    value: field?.value == null ? "" : resolveVars(String(field.value), vars || {}),
+  }));
+  return { ...auth, oauth2 };
+}
+
+function rememberOAuthToken(auth, result) {
+  if (!result?.accessToken) return;
+  state.oauthTokens.set(oauthFingerprint(auth), {
+    accessToken: result.accessToken,
+    expiresAt: Number(result.expiresAt) || 0,
+    tokenType: result.tokenType || "Bearer",
+  });
+}
+
+function oauthCachedToken(auth, vars = null) {
+  const cached = state.oauthTokens.get(oauthFingerprint(oauthResolveAuth(auth, vars)));
+  if (!cached?.accessToken) return null;
+  if (cached.expiresAt && cached.expiresAt * 1000 <= Date.now() + 30000) return null;
+  return cached;
+}
+
+async function oauthStatusRequest(auth, scopeId = null, vars = null) {
+  const resolved = oauthResolveAuth(auth, vars);
+  return api("/api/oauth/status", {
+    method: "POST",
+    body: JSON.stringify({ auth: resolved, scopeId: oauthScopeId(scopeId) }),
+  });
+}
+
+async function fetchOAuthToken(auth, scopeId = null, vars = null) {
+  const resolved = oauthResolveAuth(auth, vars);
+  let result;
+  try {
+    result = await api("/api/oauth/ensure", {
+      method: "POST",
+      body: JSON.stringify({ auth: resolved, scopeId: oauthScopeId(scopeId) }),
+    });
+  } catch (err) {
+    const message = err?.message || String(err);
+    if (/Authorization required/i.test(message)) {
+      throw new Error("OAuth 2 sign-in is needed. Open the Auth tab and press Authorize or Get token.");
+    }
+    throw err;
+  }
+  rememberOAuthToken(resolved, result);
+  return result;
+}
+
+/* Return a usable flow token, refreshing or fetching one when needed. */
+async function oauthEnsureToken(auth, scopeId = null, vars = null) {
+  if (!oauthIsConfigured(auth)) return null;
+  const cached = oauthCachedToken(auth, vars);
+  if (cached) return cached.accessToken;
+  const result = await fetchOAuthToken(auth, scopeId, vars);
+  return result?.accessToken || null;
+}
+
+async function prepareRequestAuth(auth, scopeId = null, vars = null) {
+  if (auth?.type !== "oauth2" || !oauthIsConfigured(auth)) return;
+  const token = await oauthEnsureToken(auth, scopeId, vars);
+  if (!token) throw new Error("OAuth 2 token is missing. Open the Auth tab and get a token.");
+}
+
+async function oauthRefreshToken(auth, scopeId = null, vars = null) {
+  const resolved = oauthResolveAuth(auth, vars);
+  await api("/api/oauth/refresh", {
+    method: "POST",
+    body: JSON.stringify({ auth: resolved, scopeId: oauthScopeId(scopeId) }),
+  });
+  state.oauthTokens.delete(oauthFingerprint(resolved));
+  return fetchOAuthToken(auth, scopeId, vars);
+}
+
+async function oauthGrantToken(auth, scopeId = null, vars = null) {
+  const resolved = oauthResolveAuth(auth, vars);
+  await api("/api/oauth/grant", {
+    method: "POST",
+    body: JSON.stringify({ auth: resolved, grantType: oauthGrantType(resolved), scopeId: oauthScopeId(scopeId) }),
+  });
+  state.oauthTokens.delete(oauthFingerprint(resolved));
+  return fetchOAuthToken(auth, scopeId, vars);
+}
+
+async function oauthClearToken(auth, scopeId = null, vars = null) {
+  const resolved = oauthResolveAuth(auth, vars);
+  stopOAuthAuthorizePoll();
+  await api("/api/oauth/clear", {
+    method: "POST",
+    body: JSON.stringify({ auth: resolved, scopeId: oauthScopeId(scopeId) }),
+  });
+  state.oauthTokens.delete(oauthFingerprint(resolved));
+}
+
+let oauthAuthorizePoll = null;
+
+function clearOAuthAuthorizePoll() {
+  if (!oauthAuthorizePoll) return;
+  clearInterval(oauthAuthorizePoll.timer);
+  oauthAuthorizePoll = null;
+}
+
+function stopOAuthAuthorizePoll(reason = "Sign-in was cancelled.") {
+  if (!oauthAuthorizePoll) return;
+  const poll = oauthAuthorizePoll;
+  clearOAuthAuthorizePoll();
+  if (typeof poll.reject === "function") poll.reject(new Error(reason));
+}
+
+/* Open the provider sign-in page and wait for the callback to store a token. */
+async function oauthAuthorizeStart(auth, scopeId = null, vars = null, onUpdate = null) {
+  stopOAuthAuthorizePoll();
+  // Open the window first so the browser keeps the click's pop-up permission.
+  let popup = null;
+  try {
+    popup = window.open("about:blank", "mp-oauth", "width=520,height=720");
+  } catch {
+    popup = null;
+  }
+  if (!popup) {
+    throw new Error("The sign-in window was blocked. Allow pop-ups for this page, then try again.");
+  }
+  const resolved = oauthResolveAuth(auth, vars);
+  try {
+    const before = await oauthStatusRequest(auth, scopeId, vars);
+    const info = await api("/api/oauth/authorize-url", {
+      method: "POST",
+      body: JSON.stringify({ auth: resolved, scopeId: oauthScopeId(scopeId) }),
+    });
+    if (!info?.url) throw new Error("Could not build the authorization URL.");
+    popup.location.href = info.url;
+    return await oauthWaitForToken(popup, auth, scopeId, vars, resolved, before, onUpdate);
+  } catch (err) {
+    try { popup.close(); } catch { /* already closed */ }
+    throw err;
+  }
+}
+
+async function oauthWaitForToken(popup, auth, scopeId, vars, resolved, before, onUpdate) {
+  if (typeof onUpdate === "function") onUpdate("Waiting for sign-in in the browser…");
+  const startedAt = Date.now();
+  const beforeObtained = Number(before?.obtainedAt || 0);
+  return new Promise((resolve, reject) => {
+    const poll = { timer: null, reject };
+    poll.timer = setInterval(async () => {
+      if (oauthAuthorizePoll !== poll) {
+        clearInterval(poll.timer);
+        reject(new Error("Sign-in was cancelled."));
+        return;
+      }
+      if (Date.now() - startedAt > 300000) {
+        clearOAuthAuthorizePoll();
+        reject(new Error("Sign-in timed out. Try again."));
+        return;
+      }
+      try {
+        const status = await oauthStatusRequest(auth, scopeId, vars);
+        if (status?.hasToken && !status.expired && Number(status.obtainedAt || 0) !== beforeObtained) {
+          clearOAuthAuthorizePoll();
+          state.oauthTokens.delete(oauthFingerprint(resolved));
+          try {
+            await fetchOAuthToken(auth, scopeId, vars);
+          } catch { /* the token is still stored on the server */ }
+          resolve(status);
+          return;
+        }
+        if (popup?.closed && Date.now() - startedAt > 3000) {
+          clearOAuthAuthorizePoll();
+          reject(new Error("The sign-in window closed before a token arrived."));
+        }
+      } catch { /* keep polling */ }
+    }, 1000);
+    oauthAuthorizePoll = poll;
+  });
+}
+
+function oauthStatusText(info) {
+  if (!info?.hasToken) return "No token yet.";
+  const preview = info.accessTokenPreview || "token";
+  if (info.expired) {
+    return `Token expired (${preview}).${info.hasRefreshToken ? " Press Refresh token." : " Get a new token."}`;
+  }
+  let left = "";
+  if (info.expiresAt && Number(info.expiresAt) > 0) {
+    const seconds = Math.max(0, Math.round(Number(info.expiresAt) - Date.now() / 1000));
+    left = ` · expires in ${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  }
+  return `Token ready · ${preview}${left}`;
+}
+
+let oauthStatusSeq = 0;
+
+async function refreshOAuthStatusUi(fields, auth) {
+  const statusEl = fields.querySelector("[data-oauth-status]");
+  if (!statusEl) return;
+  const seq = ++oauthStatusSeq;
+  statusEl.textContent = "Checking token…";
+  try {
+    const info = await oauthStatusRequest(auth, null, collectVars());
+    if (seq !== oauthStatusSeq) return;
+    statusEl.textContent = oauthStatusText(info);
+  } catch (err) {
+    if (seq !== oauthStatusSeq) return;
+    statusEl.textContent = `Token check failed: ${err?.message || String(err)}`;
+  }
+}
+
+async function runOAuthAction(action, auth, fields) {
+  const statusEl = fields.querySelector("[data-oauth-status]");
+  const msgEl = fields.querySelector("[data-oauth-message]");
+  const buttons = [...fields.querySelectorAll("[data-oauth-action]")];
+  const setMsg = (text, error = false) => {
+    if (!msgEl) return;
+    msgEl.textContent = text;
+    msgEl.classList.toggle("error-text", Boolean(error));
+  };
+  buttons.forEach((btn) => { btn.disabled = true; });
+  if (statusEl) statusEl.textContent = action === "authorize" ? "Waiting for sign-in…" : "Working…";
+  setMsg("");
+  try {
+    const vars = collectVars();
+    if (action === "authorize") {
+      await oauthAuthorizeStart(auth, null, vars, (text) => {
+        if (statusEl) statusEl.textContent = text;
+      });
+      setMsg("Sign-in complete. Token saved.");
+    } else if (action === "grant") {
+      await oauthGrantToken(auth, null, vars);
+      setMsg("Token received.");
+    } else if (action === "refresh") {
+      await oauthRefreshToken(auth, null, vars);
+      setMsg("Token refreshed.");
+    } else if (action === "clear") {
+      await oauthClearToken(auth, null, vars);
+      setMsg("Token cleared.");
+    }
+  } catch (err) {
+    setMsg(err?.message || String(err), true);
+  } finally {
+    buttons.forEach((btn) => { btn.disabled = false; });
+  }
+  await refreshOAuthStatusUi(fields, auth);
+}
+
 /* Show the auth fields for the open request. Values use the Postman auth shape. */
 function renderAuthEditor(item) {
+  stopOAuthAuthorizePoll();
   const auth = item?.request?.auth;
   let type = "inherit";
   if (auth?.type === "noauth" || auth?.type === "none") type = "none";
@@ -2001,7 +2573,9 @@ function renderAuthEditor(item) {
   item.request = item.request || {};
   const own = item.request.auth = item.request.auth || { type };
   own.type = type;
-  fillAuthFields(own, type, fields, note, writeAuthField);
+  fillAuthFields(own, type, fields, note, writeAuthField, () => {
+    if (state.selected === item) renderAuthEditor(state.selected);
+  });
 }
 
 function writeAuthField(key, value) {
@@ -2114,6 +2688,8 @@ function renderScopeAuthFields() {
   if (!Array.isArray(draft.auth[type])) draft.auth[type] = [];
   fillAuthFields(draft.auth, type, fields, note, (key, value) => {
     setAuthFieldValue(draft.auth, type, key, value);
+  }, () => {
+    if (state.scopeDraft === draft) renderScopeAuthFields();
   });
 }
 
@@ -3291,7 +3867,7 @@ function authValue(scope, key) {
   return (scope || []).find((entry) => entry.key === key)?.value;
 }
 
-function applyAuth(auth, headers, vars, url) {
+function applyAuth(auth, headers, vars, url, opts = {}) {
   if (!auth || !auth.type) return url;
 
   if (auth.type === "bearer") {
@@ -3312,9 +3888,19 @@ function applyAuth(auth, headers, vars, url) {
     }
     headers[key] = value;
   } else if (auth.type === "oauth2" && auth.oauth2) {
-    // Static access token configured on the request; full OAuth flow is out of scope.
-    const token = resolveVars(authValue(auth.oauth2, "accessToken") || "", vars);
-    if (token) headers.Authorization = `Bearer ${token}`;
+    const resolved = oauthResolveAuth(auth, vars);
+    const manual = String(oauthFields(resolved).accessToken || "").trim();
+    let token = manual;
+    let tokenType = "Bearer";
+    if (!token && opts.oauthToken) {
+      const cached = state.oauthTokens.get(oauthFingerprint(resolved));
+      if (cached?.accessToken) {
+        token = cached.accessToken;
+        tokenType = cached.tokenType || "Bearer";
+      }
+    }
+    if (!token && oauthIsConfigured(resolved)) token = "<access-token>";
+    if (token) headers.Authorization = `${tokenType} ${token}`;
   }
   return url;
 }
@@ -3468,7 +4054,7 @@ function finalizeRequest(method, url, headers, parts, settings = null) {
   return { method, url, headers, ...parts, settings: normalizeRequestSettings(settings) };
 }
 
-function buildRequest(item, vars) {
+function buildRequest(item, vars, opts = {}) {
   const req = item.request || {};
   const requestUrl = req.url;
 
@@ -3483,7 +4069,7 @@ function buildRequest(item, vars) {
   url = resolveVars(url, vars);
 
   const headers = resolveHeaders(req.header, vars);
-  url = applyAuth(effectiveAuth(item), headers, vars, url);
+  url = applyAuth(effectiveAuth(item), headers, vars, url, opts);
   const parts = resolveRequestBody(req.body, vars);
   return finalizeRequest((req.method || "GET").toUpperCase(), url, headers, parts, requestSettings(item));
 }
@@ -3492,7 +4078,7 @@ function buildRequest(item, vars) {
 function buildAdHocRequest(spec, vars, defaultAuth, defaultSettings = null) {
   if (typeof spec === "string") {
     const headers = {};
-    const url = applyAuth(defaultAuth, headers, vars, resolveVars(spec, vars));
+    const url = applyAuth(defaultAuth, headers, vars, resolveVars(spec, vars), { oauthToken: true });
     return finalizeRequest("GET", url, headers, resolveRequestBody(null, vars), defaultSettings);
   }
   const req = spec && typeof spec === "object" && spec.request ? spec.request : (spec || {});
@@ -3513,7 +4099,7 @@ function buildAdHocRequest(spec, vars, defaultAuth, defaultSettings = null) {
   }
   const headers = resolveHeaders(req.header ?? req.headers, vars);
   const auth = req.auth?.type ? req.auth : defaultAuth;
-  url = applyAuth(auth, headers, vars, url);
+  url = applyAuth(auth, headers, vars, url, { oauthToken: true });
   let specBody = req.body;
   if (typeof specBody === "string") specBody = { mode: "raw", raw: specBody };
   else if (specBody && typeof specBody === "object" && !specBody.mode) {
@@ -3653,9 +4239,15 @@ function currentCodeLang() {
 function buildSnippet(item, lang = currentCodeLang()) {
   const language = CODE_LANGS.has(lang) ? lang : "curl";
   const req = buildRequest(item, collectVars());
-  if (language === "js") return buildJsFetch(req);
-  if (language === "python") return buildPythonRequests(req);
-  return buildCurlForRequest(req);
+  let code;
+  if (language === "js") code = buildJsFetch(req);
+  else if (language === "python") code = buildPythonRequests(req);
+  else code = buildCurlForRequest(req);
+  if (code.includes("<access-token>")) {
+    const comment = language === "js" ? "//" : "#";
+    code = `${comment} Replace <access-token> with a real OAuth 2 access token.\n${code}`;
+  }
+  return code;
 }
 
 function renderCurl() {
@@ -3914,6 +4506,9 @@ function createPm({ response, request, vars, runtimeVars, results, pending = [],
     sendRequest(spec, callback) {
       const run = (async () => {
         const fallbackAuth = item ? effectiveAuth(item) : null;
+        const specReq = spec && typeof spec === "object" && spec.request ? spec.request : (spec || {});
+        const specAuth = typeof specReq === "object" && specReq.auth?.type ? specReq.auth : fallbackAuth;
+        await prepareRequestAuth(specAuth, requestCookieScope, vars);
         const built = buildAdHocRequest(spec, vars, fallbackAuth, request?.settings || null);
         if (!/^https?:\/\//i.test(built.url)) {
           throw new Error("pm.sendRequest URL must start with http:// or https://");
@@ -3985,10 +4580,18 @@ async function executeNode(node, rowVars = null, context = null) {
   const tests = [];
   const item = node.item;
 
+  // 0. OAuth 2 token: get, refresh or fetch one before building the request.
+  let oauthError = null;
+  try {
+    await prepareRequestAuth(effectiveAuth(item), cookieScope, vars);
+  } catch (err) {
+    oauthError = err?.message || String(err);
+  }
+
   // 1. Pre-request scripts: collection -> folders -> request
   const preCode = inheritedScripts(item, "prerequest").join("\n\n");
-  if (preCode.trim()) {
-    const descriptor = buildRequest(item, vars);
+  if (!oauthError && preCode.trim()) {
+    const descriptor = buildRequest(item, vars, { oauthToken: true });
     const pending = [];
     try {
       await runScript(preCode, createPm({
@@ -4006,31 +4609,44 @@ async function executeNode(node, rowVars = null, context = null) {
     }
   }
 
+  // Pre-request scripts can change variables used by the OAuth fields.
+  if (!oauthError) {
+    try {
+      await prepareRequestAuth(effectiveAuth(item), cookieScope, vars);
+    } catch (err) {
+      oauthError = err?.message || String(err);
+    }
+  }
+
   // 2. Build and send
-  const request = buildRequest(item, vars);
+  const request = buildRequest(item, vars, { oauthToken: true });
   const historyRequestBody = resolveBodyForHistory(item.request?.body, vars);
   let response = null;
   let error = null;
-  try {
-    response = await api("/api/execute", {
-      method: "POST",
-      body: JSON.stringify({
-        method: request.method,
-        url: request.url,
-        headers: request.headers,
-        body: request.body,
-        bodyMode: request.bodyMode,
-        formData: request.formData,
-        file: request.file,
-        timeoutMs: request.settings.timeoutMs,
-        followRedirects: request.settings.followRedirects,
-        verifySsl: request.settings.verifySsl,
-        sendCookies: request.settings.sendCookies !== false,
-        cookieScopeId: cookieScope,
-      }),
-    });
-  } catch (err) {
-    error = err.message;
+  if (oauthError) {
+    error = oauthError;
+  } else {
+    try {
+      response = await api("/api/execute", {
+        method: "POST",
+        body: JSON.stringify({
+          method: request.method,
+          url: request.url,
+          headers: request.headers,
+          body: request.body,
+          bodyMode: request.bodyMode,
+          formData: request.formData,
+          file: request.file,
+          timeoutMs: request.settings.timeoutMs,
+          followRedirects: request.settings.followRedirects,
+          verifySsl: request.settings.verifySsl,
+          sendCookies: request.settings.sendCookies !== false,
+          cookieScopeId: cookieScope,
+        }),
+      });
+    } catch (err) {
+      error = err.message;
+    }
   }
 
   // 3. Test scripts: request -> folders -> collection
@@ -5734,6 +6350,22 @@ function safeFileName(name, fallback) {
   return clean || fallback;
 }
 
+const OAUTH_SECRET_KEYS = new Set(["clientSecret", "password", "accessToken"]);
+
+function scrubAuthSecrets(auth) {
+  if (!auth || auth.type !== "oauth2" || !Array.isArray(auth.oauth2)) return;
+  for (const field of auth.oauth2) {
+    if (field && OAUTH_SECRET_KEYS.has(field.key)) field.value = "";
+  }
+}
+
+function scrubNodeAuthSecrets(node) {
+  if (!node || typeof node !== "object") return;
+  scrubAuthSecrets(node.auth);
+  scrubAuthSecrets(node.request?.auth);
+  for (const child of node.item || []) scrubNodeAuthSecrets(child);
+}
+
 function collectionExportPayload(name, raw) {
   const data = JSON.parse(JSON.stringify(raw || {}));
   data.info = data.info || {};
@@ -5742,6 +6374,7 @@ function collectionExportPayload(name, raw) {
   if (Array.isArray(data.variable)) {
     data.variable = data.variable.map((entry) => (isSecretVar(entry) ? { ...entry, value: "", secret: true } : entry));
   }
+  scrubNodeAuthSecrets(data);
   return data;
 }
 
@@ -5785,6 +6418,8 @@ function openExportModal() {
   };
   check(colList, state.activeCollection?.id);
   check(envList, state.activeEnvId);
+  const openCurlBtn = $("#exportOpenCurlBtn");
+  if (openCurlBtn) openCurlBtn.disabled = !state.selected;
   syncExportButtons();
   showModal("exportModal");
 }
@@ -5850,6 +6485,51 @@ async function exportSelected() {
   toast(`Exported ${files.length} file${files.length === 1 ? "" : "s"}`);
 }
 
+/* Export one or more requests as a shell script of cURL commands. */
+function curlScriptFor(title, entries) {
+  const lines = ["#!/usr/bin/env bash", `# ${title}`, "# Exported from Mini Postman", ""];
+  for (const entry of entries) {
+    lines.push(`# --- ${(entry.path || [entry.name || "Request"]).join(" / ")} ---`);
+    let command = "";
+    try {
+      command = buildCurl(entry.item);
+    } catch (err) {
+      lines.push(`# Skipped: ${err.message}`);
+      lines.push("");
+      continue;
+    }
+    if (command.includes("<access-token>")) {
+      lines.push("# Replace <access-token> with a real OAuth 2 access token.");
+    }
+    lines.push(command, "");
+  }
+  return lines.join("\n");
+}
+
+function exportCurlEntries(title, entries) {
+  if (!entries.length) { toast("No requests to export", true); return; }
+  const script = curlScriptFor(title, entries);
+  download(`${safeFileName(title, "curl")}.sh`, script, "application/x-sh");
+  toast(`Exported ${entries.length} request${entries.length === 1 ? "" : "s"} as cURL`);
+}
+
+function exportRequestCurl(item) {
+  if (!item) { toast("Open a request first", true); return; }
+  const name = item.name || "Request";
+  exportCurlEntries(name, [{ item, name, path: [name] }]);
+}
+
+function exportFolderCurl(folder) {
+  if (!folder) return;
+  const name = folder.name || "Folder";
+  exportCurlEntries(name, flattenRequests(folder.item || [], [name]));
+}
+
+function exportCollectionCurl(col = state.activeCollection) {
+  if (!col) { toast("Select a collection first", true); return; }
+  exportCurlEntries(col.name || "Collection", flattenRequests(col.raw?.item || [], []));
+}
+
 /* Full screen for the Tests and Pre-request editors ---------------- */
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") exitEditorFullscreen();
@@ -5893,18 +6573,112 @@ function renderEnvSelect() {
 /* ------------------------------------------------------------------ */
 async function importFile(file) {
   const text = await file.text();
-  let data = null;
-  try { data = JSON.parse(text); } catch { data = null; }
+  return importText(text, file.name);
+}
 
-  if (data && Array.isArray(data.values)) { await importEnvironmentData(data); return; }
-  if (data && (Array.isArray(data.item) || (data.info && !data.openapi && !data.swagger && !data.paths))) { await importCollectionData(data); return; }
+async function importText(text, name = "") {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed) { toast("Paste text to import first", true); return false; }
+  let data = null;
+  try { data = JSON.parse(trimmed); } catch { data = null; }
+
+  if (data && Array.isArray(data.values)) { await importEnvironmentData(data); return true; }
+  if (data && (Array.isArray(data.item) || (data.info && !data.openapi && !data.swagger && !data.paths))) { await importCollectionData(data); return true; }
   // OpenAPI/Swagger (JSON or YAML) or any spec the server can convert.
   if (data && (data.openapi || data.swagger || (data.paths && data.info))) {
-    await importSpecData(data, file.name);
-    return;
+    await importSpecData(data, name);
+    return true;
   }
+  const commands = splitCurlCommands(trimmed);
+  if (commands.length) return importCurlCommands(commands);
   // Not JSON we recognise - try sending as spec text (YAML OpenAPI etc.)
-  await importSpecText(text, file.name);
+  await importSpecText(trimmed, name);
+  return true;
+}
+
+function openImportModal(target = null) {
+  state.curlImportTarget = target;
+  $("#importPaste").value = "";
+  const note = $("#importCurlTargetNote");
+  if (note) {
+    note.hidden = !target?.label;
+    note.textContent = target?.label ? `cURL requests are added inside "${target.label}".` : "";
+  }
+  showModal("importModal");
+  setTimeout(() => { const area = $("#importPaste"); if (area) area.focus(); }, 0);
+}
+
+async function ensureCurlImportCollection() {
+  if (state.activeCollection) return true;
+  const base = "cURL import";
+  const names = new Set(state.collections.map((col) => col.name));
+  let name = base;
+  let index = 2;
+  while (names.has(name)) { name = `${base} ${index}`; index += 1; }
+  try {
+    const result = await api("/api/import", {
+      method: "POST",
+      body: JSON.stringify({
+        collection: {
+          info: { name, schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+          item: [],
+        },
+      }),
+    });
+    await loadCollections();
+    await selectCollection(result.id);
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    return false;
+  }
+}
+
+async function importCurlCommands(commands) {
+  const list = Array.isArray(commands) ? commands : splitCurlCommands(commands);
+  if (!list.length) { toast("No cURL commands found", true); return false; }
+  const specs = [];
+  for (let index = 0; index < list.length; index += 1) {
+    try {
+      specs.push(parseCurl(list[index]));
+    } catch (err) {
+      toast(`cURL ${index + 1}: ${err.message}`, true);
+      return false;
+    }
+  }
+  for (const spec of specs) {
+    if (!/^https?:\/\//i.test(spec.url) && !spec.url.includes("{{")) {
+      toast("URL must start with http:// or https://, or use a {{variable}}", true);
+      return false;
+    }
+  }
+  if (!(await ensureCurlImportCollection())) return false;
+
+  const rootItems = state.activeCollection.raw.item || (state.activeCollection.raw.item = []);
+  let container = rootItems;
+  const target = state.curlImportTarget;
+  if (target?.folderPath?.length) {
+    const found = itemsAtPath(rootItems, target.folderPath);
+    if (!found) { toast("That folder no longer exists", true); return false; }
+    container = found;
+  }
+  if (state.requestFilter) {
+    state.requestFilter = "";
+    const search = $("#treeSearch");
+    if (search) search.value = "";
+  }
+
+  const created = [];
+  for (const spec of specs) {
+    const item = itemFromSpec(spec);
+    container.push(item);
+    created.push(item);
+  }
+  renderTree();
+  markDirty();
+  if (created.length) openTab(created[created.length - 1]);
+  toast(`Imported ${created.length} cURL request${created.length === 1 ? "" : "s"}`);
+  return true;
 }
 
 async function importSpecData(data, name) {
@@ -7052,11 +7826,15 @@ function init() {
     renderTree();
   });
 
-  $("#importBtn").addEventListener("click", () => $("#importFile").click());
-  $("#importFile").addEventListener("change", (event) => {
+  $("#importBtn").addEventListener("click", () => openImportModal(null));
+  $("#importChooseFileBtn").addEventListener("click", () => $("#importFile").click());
+  $("#importPasteBtn").addEventListener("click", async () => {
+    if (await importText($("#importPaste").value, "")) hideModal("importModal");
+  });
+  $("#importFile").addEventListener("change", async (event) => {
     const file = event.target.files[0];
-    if (file) importFile(file);
     event.target.value = "";
+    if (file && await importFile(file)) hideModal("importModal");
   });
 
   $("#newCollectionBtn").addEventListener("click", createCollection);
@@ -7093,6 +7871,15 @@ function init() {
   $("#exportCollectionList").addEventListener("change", syncExportButtons);
   $("#exportEnvironmentList").addEventListener("change", syncExportButtons);
   $("#exportSelectedBtn").addEventListener("click", exportSelected);
+  $("#exportOpenCurlBtn").addEventListener("click", () => {
+    if (!state.selected) { toast("Open a request first", true); return; }
+    exportRequestCurl(state.selected);
+    hideModal("exportModal");
+  });
+  $("#exportCollectionCurlBtn").addEventListener("click", () => {
+    exportCollectionCurl();
+    hideModal("exportModal");
+  });
   $("#moveRequestBtn").addEventListener("click", moveRequestToFolder);
 
   $("#fullscreenTestsBtn").addEventListener("click", () => toggleEditorFullscreen("tests", $("#fullscreenTestsBtn")));

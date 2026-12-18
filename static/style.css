@@ -566,6 +566,18 @@ textarea.code {
   border: 1px solid var(--border); border-radius: 6px; outline: none;
 }
 .auth-field input:focus, .auth-field select:focus { border-color: var(--accent); }
+.oauth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px 14px; }
+.auth-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
+.auth-check input { accent-color: var(--accent); }
+.oauth-panel {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2);
+}
+.oauth-status-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.oauth-status { overflow-wrap: anywhere; }
+.oauth-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.oauth-message { margin: 0; }
+.oauth-message.error-text { color: var(--red); }
 
 .header-rows { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
 .header-row { display: flex; gap: 6px; align-items: center; }
@@ -880,6 +892,9 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 
 /* ---------------- Export picker ---------------- */
 .export-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.export-curl-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.export-curl-row .hint { margin: 0; }
+.export-curl-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .export-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
 .export-head h4 { margin: 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
 .export-list {

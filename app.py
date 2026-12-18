@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import html
 import json
 import os
+import re
+import secrets
 import shutil
 import tempfile
 import time
 import uuid
 from http.cookiejar import Cookie
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import requests
 from flask import Flask, jsonify, render_template, request
@@ -28,6 +32,7 @@ TEST_DATA_PATH = DATA_DIR / "testdata.json"
 HISTORY_PATH = DATA_DIR / "history.json"
 REPORTS_PATH = DATA_DIR / "reports.json"
 COOKIES_PATH = DATA_DIR / "cookies.json"
+TOKENS_PATH = DATA_DIR / "tokens.json"
 DATASET_MODES = {"manual", "script", "regex", "rule"}
 HISTORY_LIMIT = 50
 REPORT_LIMIT = 10
@@ -329,95 +334,240 @@ def _parse_spec_text(text: str):
     return data
 
 
-def _openapi_server_url(spec: dict) -> str:
+def _openapi_server_url(spec: dict) -> tuple[str, dict]:
+    """Return (base URL, server variable defaults) for a spec."""
+    defaults: dict[str, str] = {}
     servers = spec.get("servers")
     if isinstance(servers, list) and servers:
         first = servers[0] if isinstance(servers[0], dict) else {}
         url = str(first.get("url") or "").strip()
         if url:
-            # Keep absolute URLs; resolve relative server URLs against a placeholder.
+            variables = first.get("variables") if isinstance(first.get("variables"), dict) else {}
+            for name, var in variables.items():
+                if isinstance(var, dict) and "default" in var:
+                    defaults[str(name)] = str(var.get("default"))
+                    url = url.replace("{" + str(name) + "}", str(var.get("default")))
+            url = re.sub(r"\{([^{}]+)\}", r"{{\1}}", url)
             if url.startswith("http://") or url.startswith("https://"):
-                return url.rstrip("/")
-            return "{{baseUrl}}" + ("" if url.startswith("/") else "/") + url.rstrip("/")
+                return url.rstrip("/"), defaults
+            path = "" if url == "/" else url.rstrip("/")
+            if path and not path.startswith("/"):
+                path = "/" + path
+            return "http://localhost" + path, defaults
     # Swagger 2.0
     host = str(spec.get("host") or "").strip()
+    base_path = str(spec.get("basePath") or "").strip()
+    if base_path and not base_path.startswith("/"):
+        base_path = "/" + base_path
+    if base_path == "/":
+        base_path = ""
     if host:
         schemes = spec.get("schemes") if isinstance(spec.get("schemes"), list) else []
         scheme = str(schemes[0]) if schemes else "https"
-        base_path = str(spec.get("basePath") or "/")
-        if not base_path.startswith("/"):
-            base_path = "/" + base_path
-        return f"{scheme}://{host}{base_path}".rstrip("/")
-    return "{{baseUrl}}"
+        return f"{scheme}://{host}{base_path}".rstrip("/"), defaults
+    return "http://localhost" + base_path.rstrip("/"), defaults
 
 
-def _openapi_security_to_auth(spec: dict, security) -> dict | None:
-    """Map first supported OpenAPI security requirement to a Postman-like auth."""
-    if not isinstance(security, list) or not security:
-        return None
-    components = ((spec.get("components") or {}).get("securitySchemes") or {})
-    # swagger2
-    if not components and isinstance(spec.get("securityDefinitions"), dict):
-        components = spec.get("securityDefinitions") or {}
-    for req in security:
-        if not isinstance(req, dict) or not req:
-            continue
-        name = next(iter(req.keys()))
-        scheme = components.get(name) if isinstance(components, dict) else None
-        if not isinstance(scheme, dict):
-            continue
-        typ = str(scheme.get("type") or "").lower()
-        if typ == "http":
-            http_scheme = str(scheme.get("scheme") or "").lower()
-            if http_scheme == "bearer":
-                return {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}", "type": "string"}]}
-            if http_scheme == "basic":
-                return {"type": "basic", "basic": [
-                    {"key": "username", "value": "{{username}}", "type": "string"},
-                    {"key": "password", "value": "{{password}}", "type": "string"},
-                ]}
-        if typ == "apiKey":
-            loc = "header" if str(scheme.get("in") or "header") == "header" else "query"
-            key_name = str(scheme.get("name") or "api_key")
+def _resolve_ref(spec: dict, node, depth: int = 0):
+    """Resolve a local JSON Pointer $ref and merge sibling keys."""
+    if not isinstance(node, dict) or "$ref" not in node or depth > 6:
+        return node
+    ref = str(node.get("$ref") or "")
+    if not ref.startswith("#/"):
+        return node
+    current = spec
+    for raw_part in ref[2:].split("/"):
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, dict):
+            current = current.get(part)
+        else:
+            current = None
+            break
+    if not isinstance(current, dict):
+        return node
+    merged = dict(current)
+    for key, value in node.items():
+        if key != "$ref":
+            merged[key] = value
+    return _resolve_ref(spec, merged, depth + 1)
+
+
+def _security_schemes(spec: dict) -> dict:
+    schemes = {}
+    swagger = spec.get("securityDefinitions")
+    if isinstance(swagger, dict):
+        schemes.update(swagger)
+    components = spec.get("components") if isinstance(spec.get("components"), dict) else {}
+    openapi = components.get("securitySchemes") if isinstance(components.get("securitySchemes"), dict) else {}
+    schemes.update(openapi)
+    return schemes
+
+
+def _openapi_oauth_fields(grants: dict, scopes) -> dict:
+    fields = {
+        "grantType": grants.get("grantType") or "authorization_code",
+        "accessTokenUrl": grants.get("accessTokenUrl") or "",
+        "clientId": "{{clientId}}",
+        "clientSecret": "{{clientSecret}}",
+        "scope": " ".join(scopes or []),
+    }
+    if fields["grantType"] == "authorization_code":
+        fields["authUrl"] = grants.get("authUrl") or ""
+    return fields
+
+
+def _scheme_to_auth(scheme: dict, scopes) -> dict | None:
+    typ = str(scheme.get("type") or "").lower()
+    if typ == "http":
+        http_scheme = str(scheme.get("scheme") or "").lower()
+        if http_scheme == "bearer":
+            return {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}", "type": "string"}]}
+        if http_scheme == "basic":
+            return {"type": "basic", "basic": [
+                {"key": "username", "value": "{{username}}", "type": "string"},
+                {"key": "password", "value": "{{password}}", "type": "string"},
+            ]}
+    if typ == "basic":
+        return {"type": "basic", "basic": [
+            {"key": "username", "value": "{{username}}", "type": "string"},
+            {"key": "password", "value": "{{password}}", "type": "string"},
+        ]}
+    if typ == "apikey":
+        loc = str(scheme.get("in") or "header").lower()
+        key_name = str(scheme.get("name") or "api_key")
+        if loc == "query":
             return {"type": "apikey", "apikey": [
                 {"key": "key", "value": key_name, "type": "string"},
                 {"key": "value", "value": "{{apiKey}}", "type": "string"},
-                {"key": "in", "value": loc, "type": "string"},
+                {"key": "in", "value": "query", "type": "string"},
             ]}
-        if typ in {"oauth2", "openIdConnect"}:
-            return {"type": "oauth2", "oauth2": [{"key": "accessToken", "value": "{{accessToken}}", "type": "string"}]}
+        if loc == "cookie":
+            return {"type": "apikey", "apikey": [
+                {"key": "key", "value": "Cookie", "type": "string"},
+                {"key": "value", "value": f"{key_name}={{{{apiKey}}}}", "type": "string"},
+                {"key": "in", "value": "header", "type": "string"},
+            ]}
+        return {"type": "apikey", "apikey": [
+            {"key": "key", "value": key_name, "type": "string"},
+            {"key": "value", "value": "{{apiKey}}", "type": "string"},
+            {"key": "in", "value": "header", "type": "string"},
+        ]}
+    if typ == "oauth2":
+        flows = scheme.get("flows") if isinstance(scheme.get("flows"), dict) else {}
+        grants: dict[str, str] = {}
+        scope_names: list[str] = []
+        if isinstance(flows, dict) and flows:
+            def flow(name):
+                value = flows.get(name)
+                return value if isinstance(value, dict) else None
+            code = flow("authorizationCode")
+            client = flow("clientCredentials")
+            password = flow("password")
+            implicit = flow("implicit")
+            if code:
+                grants = {"grantType": "authorization_code", "authUrl": str(code.get("authorizationUrl") or ""), "accessTokenUrl": str(code.get("tokenUrl") or "")}
+                scope_names = list((code.get("scopes") or {}).keys())
+            elif client:
+                grants = {"grantType": "client_credentials", "accessTokenUrl": str(client.get("tokenUrl") or "")}
+                scope_names = list((client.get("scopes") or {}).keys())
+            elif password:
+                grants = {"grantType": "password", "accessTokenUrl": str(password.get("tokenUrl") or "")}
+                scope_names = list((password.get("scopes") or {}).keys())
+            elif implicit:
+                grants = {"grantType": "authorization_code", "authUrl": str(implicit.get("authorizationUrl") or ""), "accessTokenUrl": ""}
+                scope_names = list((implicit.get("scopes") or {}).keys())
+            else:
+                return {"type": "oauth2", "oauth2": [{"key": "accessToken", "value": "{{accessToken}}", "type": "string"}]}
+        else:
+            flow_name = str(scheme.get("flow") or "").lower()
+            if flow_name == "accesscode":
+                grants = {"grantType": "authorization_code", "authUrl": str(scheme.get("authorizationUrl") or ""), "accessTokenUrl": str(scheme.get("tokenUrl") or "")}
+            elif flow_name == "application":
+                grants = {"grantType": "client_credentials", "accessTokenUrl": str(scheme.get("tokenUrl") or "")}
+            elif flow_name == "password":
+                grants = {"grantType": "password", "accessTokenUrl": str(scheme.get("tokenUrl") or "")}
+            elif flow_name == "implicit":
+                grants = {"grantType": "authorization_code", "authUrl": str(scheme.get("authorizationUrl") or ""), "accessTokenUrl": ""}
+            else:
+                return {"type": "oauth2", "oauth2": [{"key": "accessToken", "value": "{{accessToken}}", "type": "string"}]}
+            scope_names = list((scheme.get("scopes") or {}).keys())
+        fields = _openapi_oauth_fields(grants, list(scopes) if scopes else scope_names)
+        return {"type": "oauth2", "oauth2": [
+            {"key": key, "value": value, "type": "string"} for key, value in fields.items()
+        ]}
+    if typ == "openidconnect":
+        return {"type": "oauth2", "oauth2": [{"key": "accessToken", "value": "{{accessToken}}", "type": "string"}]}
+    return None
+
+
+def _openapi_security_to_auth(spec: dict, security) -> dict | None:
+    """Map the first supported OpenAPI security requirement to an app auth."""
+    if not isinstance(security, list) or not security:
+        return None
+    schemes = _security_schemes(spec)
+    for req in security:
+        if not isinstance(req, dict) or not req:
+            continue
+        for name, scopes in req.items():
+            scheme = _resolve_ref(spec, schemes.get(name))
+            if not isinstance(scheme, dict):
+                continue
+            auth = _scheme_to_auth(scheme, scopes if isinstance(scopes, list) else [])
+            if auth:
+                return auth
     return None
 
 
 def _schema_example(schema, components=None, depth=0):
-    if not isinstance(schema, dict) or depth > 4:
-        return "string" if depth > 4 else {}
-    if "$ref" in schema and isinstance(components, dict):
-        ref = str(schema.get("$ref") or "")
-        # resolve local refs like #/components/schemas/Name
-        parts = [p for p in ref.lstrip("#/").split("/") if p]
-        root = components.get("__root__") if isinstance(components, dict) else None
-        if isinstance(root, dict) and parts:
-            node = root
-            for p in parts:
-                node = node.get(p) if isinstance(node, dict) else None
-            if isinstance(node, dict):
-                return _schema_example(node, components, depth + 1)
+    if not isinstance(schema, dict):
+        return {}
+    if depth > 6:
+        return {}
+    root = components.get("__root__") if isinstance(components, dict) and "__root__" in components else components
+    if isinstance(root, dict):
+        schema = _resolve_ref(root, schema)
+    if not isinstance(schema, dict):
         return {}
     if "example" in schema:
         return schema["example"]
+    examples = schema.get("examples")
+    if isinstance(examples, list) and examples:
+        return examples[0]
     if "default" in schema:
         return schema["default"]
+    if "const" in schema:
+        return schema["const"]
     if isinstance(schema.get("enum"), list) and schema["enum"]:
         return schema["enum"][0]
+    for key in ("allOf",):
+        if isinstance(schema.get(key), list) and schema[key]:
+            merged = {}
+            for sub in schema[key]:
+                value = _schema_example(sub, components, depth + 1)
+                if isinstance(value, dict):
+                    merged.update(value)
+                elif not merged:
+                    return value
+            return merged
+    for key in ("oneOf", "anyOf"):
+        if isinstance(schema.get(key), list) and schema[key]:
+            return _schema_example(schema[key][0], components, depth + 1)
     typ = schema.get("type")
-    if typ == "object" or (isinstance(schema.get("properties"), dict)):
-        props = schema.get("properties") or {}
+    if isinstance(typ, list):
+        typ = next((entry for entry in typ if entry != "null"), "string")
+    props = schema.get("properties")
+    if typ == "object" or isinstance(props, dict):
         out = {}
-        for k, v in list(props.items())[:20]:
-            out[k] = _schema_example(v if isinstance(v, dict) else {}, components, depth + 1)
+        for key, value in list((props or {}).items())[:30]:
+            out[key] = _schema_example(value if isinstance(value, dict) else {}, components, depth + 1)
+        extra = schema.get("additionalProperties")
+        if not out and isinstance(extra, dict):
+            out["key"] = _schema_example(extra, components, depth + 1)
         return out
     if typ == "array":
+        prefix = schema.get("prefixItems")
+        if isinstance(prefix, list) and prefix:
+            return [_schema_example(prefix[0], components, depth + 1)]
         items = schema.get("items") if isinstance(schema.get("items"), dict) else {}
         return [_schema_example(items, components, depth + 1)]
     if typ == "integer":
@@ -426,106 +576,275 @@ def _schema_example(schema, components=None, depth=0):
         return 0
     if typ == "boolean":
         return False
-    return "string"
+    if typ == "string":
+        fmt = str(schema.get("format") or "").lower()
+        if fmt == "date":
+            return "2024-01-01"
+        if fmt == "date-time":
+            return "2024-01-01T00:00:00Z"
+        if fmt == "email":
+            return "user@example.com"
+        if fmt == "uuid":
+            return "00000000-0000-4000-8000-000000000000"
+        if fmt in {"uri", "url"}:
+            return "https://example.com"
+        if fmt == "binary":
+            return ""
+        return "string"
+    return {}
 
 
-def _openapi_body(spec: dict, operation: dict):
-    # OpenAPI 3 requestBody
-    rb = operation.get("requestBody")
-    if isinstance(rb, dict):
-        content = rb.get("content")
-        if isinstance(content, dict):
-            # prefer json
-            for ctype, media in content.items():
-                if not isinstance(media, dict):
-                    continue
-                ct = str(ctype).lower()
-                if ct == "application/json" or ct.endswith("+json") or ct.startswith("application/json"):
-                    schema = media.get("schema") if isinstance(media.get("schema"), dict) else None
-                    example = media.get("example") if "example" in media else None
-                    if example is None and isinstance(schema, dict):
-                        comps = {"__root__": spec}
-                        example = _schema_example(schema, comps, 0)
-                    try:
-                        raw = json.dumps(example, indent=2, ensure_ascii=False)
-                    except Exception:
-                        raw = "{}"
-                    return {"mode": "raw", "raw": raw, "options": {"raw": {"language": "json"}}}
-            # form-urlencoded
-            if "application/x-www-form-urlencoded" in content:
-                media = content.get("application/x-www-form-urlencoded") or {}
-                schema = media.get("schema") if isinstance(media, dict) else {}
-                props = schema.get("properties") if isinstance(schema, dict) else {}
-                required = set(schema.get("required") or []) if isinstance(schema, dict) else set()
-                rows = []
-                for k, v in (props or {}).items():
-                    ex = _schema_example(v if isinstance(v, dict) else {}, {"__root__": spec}, 0)
-                    rows.append({"key": k, "value": "" if isinstance(ex, (dict, list)) else str(ex), "disabled": False})
-                return {"mode": "urlencoded", "urlencoded": rows}
-            # first available
-            for ctype, media in content.items():
-                if isinstance(media, dict) and "example" in media:
-                    try:
-                        raw = json.dumps(media["example"], indent=2, ensure_ascii=False)
-                    except Exception:
-                        raw = str(media["example"])
-                    lang = "json" if "json" in ctype else "text"
-                    return {"mode": "raw", "raw": raw, "options": {"raw": {"language": lang}}}
-    # Swagger2 body param
-    params = operation.get("parameters")
-    if isinstance(params, list):
-        for p in params:
-            if isinstance(p, dict) and p.get("in") == "body":
-                schema = p.get("schema") if isinstance(p.get("schema"), dict) else {}
-                comps = {"__root__": spec}
-                example = _schema_example(schema, comps, 0)
-                try:
-                    raw = json.dumps(example, indent=2, ensure_ascii=False)
-                except Exception:
-                    raw = "{}"
-                return {"mode": "raw", "raw": raw, "options": {"raw": {"language": "json"}}}
-        # swagger2 formData
-        form = [p for p in params if isinstance(p, dict) and p.get("in") == "formData"]
-        if form:
-            rows = []
-            for p in form:
-                rows.append({"key": str(p.get("name") or ""), "value": str(p.get("default") or ""), "disabled": False})
-            return {"mode": "urlencoded", "urlencoded": rows}
+def _object_properties(spec: dict, schema) -> tuple[dict, set]:
+    """Return (properties, required names) for an object schema, including allOf."""
+    schema = _resolve_ref(spec, schema)
+    if not isinstance(schema, dict):
+        return {}, set()
+    props = dict(schema.get("properties") or {}) if isinstance(schema.get("properties"), dict) else {}
+    required = set(schema.get("required") or []) if isinstance(schema.get("required"), list) else set()
+    for sub in schema.get("allOf") or []:
+        sub_props, sub_required = _object_properties(spec, sub)
+        props.update(sub_props)
+        required.update(sub_required)
+    return props, required
+
+
+def _scalar_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except Exception:
+            return str(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _param_example(spec: dict, param: dict):
+    if not isinstance(param, dict):
+        return None
+    for key in ("example", "default", "x-example"):
+        if key in param:
+            return param[key]
+    if isinstance(param.get("enum"), list) and param["enum"]:
+        return param["enum"][0]
+    if str(param.get("type") or "").lower() == "boolean" and "default" not in param:
+        return None
+    if "example" in param:
+        return param["example"]
+    examples = param.get("examples")
+    if isinstance(examples, dict):
+        for entry in examples.values():
+            entry = _resolve_ref(spec, entry)
+            if isinstance(entry, dict) and "value" in entry:
+                return entry["value"]
+    schema = _resolve_ref(spec, param.get("schema"))
+    if isinstance(schema, dict):
+        for key in ("example", "default"):
+            if key in schema:
+                return schema[key]
+        if isinstance(schema.get("enum"), list) and schema["enum"]:
+            return schema["enum"][0]
+        if schema.get("type") == "boolean":
+            return False
     return None
 
 
-def _openapi_params(operation: dict, path_item: dict):
-    params = []
-    seen = set()
+def _form_value(spec: dict, schema) -> str:
+    resolved = _resolve_ref(spec, schema)
+    if not isinstance(resolved, dict):
+        return ""
+    for key in ("example", "default", "const"):
+        if key in resolved:
+            return _scalar_text(resolved[key])
+    examples = resolved.get("examples")
+    if isinstance(examples, list) and examples:
+        return _scalar_text(examples[0])
+    if isinstance(resolved.get("enum"), list) and resolved["enum"]:
+        return _scalar_text(resolved["enum"][0])
+    typ = resolved.get("type")
+    if isinstance(typ, list):
+        typ = next((entry for entry in typ if entry != "null"), "string")
+    if typ == "string" or typ is None:
+        fmt = str(resolved.get("format") or "").lower()
+        if fmt:
+            return _scalar_text(_schema_example(resolved, {"__root__": spec}, 0))
+        return ""
+    if typ in {"integer", "number"}:
+        return "0"
+    if typ == "boolean":
+        return "false"
+    return _scalar_text(_schema_example(resolved, {"__root__": spec}, 0))
+
+
+def _media_example(spec: dict, media: dict, schema):
+    if isinstance(media, dict):
+        if "example" in media:
+            return media["example"]
+        examples = media.get("examples")
+        if isinstance(examples, dict):
+            for entry in examples.values():
+                entry = _resolve_ref(spec, entry)
+                if isinstance(entry, dict) and "value" in entry:
+                    return entry["value"]
+    if isinstance(schema, dict):
+        schema = _resolve_ref(spec, schema)
+        if isinstance(schema, dict):
+            return _schema_example(schema, {"__root__": spec}, 0)
+    return None
+
+
+def _schema_is_binary(spec: dict, schema) -> bool:
+    schema = _resolve_ref(spec, schema)
+    if not isinstance(schema, dict):
+        return False
+    return str(schema.get("format") or "").lower() == "binary" or bool(schema.get("contentMediaType"))
+
+
+def _openapi_body(spec: dict, operation: dict, consumes=None):
+    """Return (body, content_type) for an operation, or None."""
+    rb = operation.get("requestBody")
+    if isinstance(rb, dict):
+        rb = _resolve_ref(spec, rb)
+        content = rb.get("content") if isinstance(rb, dict) else None
+        if isinstance(content, dict) and content:
+            def find(pred):
+                for ctype, media in content.items():
+                    if pred(str(ctype).lower()):
+                        return str(ctype), media if isinstance(media, dict) else {}
+                return None
+
+            candidates = [
+                find(lambda ct: ct == "application/json" or ct.endswith("+json") or ct.startswith("application/json")),
+                find(lambda ct: ct.startswith("application/x-www-form-urlencoded")),
+                find(lambda ct: ct.startswith("multipart/form-data")),
+                find(lambda ct: any(token in ct for token in ("octet-stream", "image/", "audio/", "video/", "application/pdf", "application/zip"))),
+            ]
+            pick = next((item for item in candidates if item is not None), None)
+            if pick is None:
+                ctype, media = next(iter(content.items()))
+                pick = (str(ctype), media if isinstance(media, dict) else {})
+            ctype_key, media = pick
+            ct = ctype_key.lower()
+            schema = media.get("schema") if isinstance(media, dict) else None
+            if ct == "application/json" or ct.endswith("+json") or ct.startswith("application/json"):
+                example = _media_example(spec, media, schema)
+                if example is None:
+                    example = {}
+                raw = json.dumps(example, indent=2, ensure_ascii=False)
+                return {"mode": "raw", "raw": raw, "options": {"raw": {"language": "json"}}}, ctype_key
+            if ct.startswith("application/x-www-form-urlencoded"):
+                props, required = _object_properties(spec, schema)
+                rows = []
+                for key, value in props.items():
+                    text = _form_value(spec, value)
+                    rows.append({"key": key, "value": text, "disabled": key not in required and text == ""})
+                if not rows:
+                    ex = _media_example(spec, media, schema)
+                    if isinstance(ex, dict):
+                        rows = [{"key": str(k), "value": _scalar_text(v), "disabled": False} for k, v in ex.items()]
+                return {"mode": "urlencoded", "urlencoded": rows}, ctype_key
+            if ct.startswith("multipart/form-data"):
+                props, required = _object_properties(spec, schema)
+                encoding = media.get("encoding") if isinstance(media, dict) else {}
+                rows = []
+                for key, value in props.items():
+                    resolved = _resolve_ref(spec, value)
+                    fmt = str(resolved.get("format") or "").lower() if isinstance(resolved, dict) else ""
+                    is_file = fmt in {"binary", "byte"} or (isinstance(resolved, dict) and "contentMediaType" in resolved)
+                    if is_file:
+                        row = {"key": key, "type": "file", "src": "", "fileName": key}
+                        enc = encoding.get(key) if isinstance(encoding, dict) else None
+                        if isinstance(enc, dict) and enc.get("contentType"):
+                            row["contentType"] = str(enc.get("contentType"))
+                        rows.append(row)
+                    else:
+                        rows.append({"key": key, "type": "text", "value": _form_value(spec, resolved)})
+                if not rows:
+                    ex = _media_example(spec, media, schema)
+                    if isinstance(ex, dict):
+                        rows = [{"key": str(k), "type": "text", "value": _scalar_text(v)} for k, v in ex.items()]
+                return {"mode": "formdata", "formdata": rows}, None
+            if "octet-stream" in ct or _schema_is_binary(spec, schema):
+                return {"mode": "file", "file": {"contentType": ctype_key, "fileName": "file"}}, ctype_key or "application/octet-stream"
+            example = _media_example(spec, media, schema)
+            if example is not None:
+                raw = example if isinstance(example, str) else json.dumps(example, indent=2, ensure_ascii=False)
+                lang = "json" if "json" in ct else ("xml" if "xml" in ct else "text")
+                return {"mode": "raw", "raw": raw, "options": {"raw": {"language": lang}}}, ctype_key
+    # Swagger 2 body and formData params
+    params = operation.get("parameters")
+    if isinstance(params, list):
+        resolved_params = [_resolve_ref(spec, p) for p in params]
+        for p in resolved_params:
+            if isinstance(p, dict) and p.get("in") == "body":
+                schema = _resolve_ref(spec, p.get("schema")) or {}
+                example = _schema_example(schema, {"__root__": spec}, 0)
+                if isinstance(example, str) and isinstance(schema, dict) and schema.get("type") == "string":
+                    raw = example
+                    lang = "text"
+                else:
+                    raw = json.dumps(example, indent=2, ensure_ascii=False)
+                    lang = "json"
+                return {"mode": "raw", "raw": raw, "options": {"raw": {"language": lang}}}, "application/json"
+        form = [p for p in resolved_params if isinstance(p, dict) and p.get("in") == "formData"]
+        if form:
+            consumes_list = [str(c).lower() for c in (consumes or [])]
+            multipart = any("multipart/form-data" in c for c in consumes_list) or any(p.get("type") == "file" for p in form)
+            rows = []
+            for p in form:
+                key = str(p.get("name") or "")
+                if not key:
+                    continue
+                if p.get("type") == "file":
+                    rows.append({"key": key, "type": "file", "src": "", "fileName": key})
+                else:
+                    value = p.get("default", p.get("example", p.get("x-example", "")))
+                    rows.append({"key": key, "type": "text", "value": _scalar_text(value)})
+            if multipart:
+                return {"mode": "formdata", "formdata": rows}, None
+            return {"mode": "urlencoded", "urlencoded": [
+                {"key": row["key"], "value": row["value"], "disabled": False} for row in rows
+            ]}, "application/x-www-form-urlencoded"
+    return None
+
+
+def _openapi_params(spec: dict, operation: dict, path_item: dict):
+    merged: list[dict] = []
+    index: dict[tuple, int] = {}
     for src in (path_item.get("parameters") or []), (operation.get("parameters") or []):
         if not isinstance(src, list):
             continue
-        for p in src:
+        for raw in src:
+            p = _resolve_ref(spec, raw)
             if not isinstance(p, dict):
                 continue
             name = str(p.get("name") or "")
-            loc = str(p.get("in") or "")
-            if not name or loc not in {"query", "header"}:
+            loc = str(p.get("in") or "").lower()
+            if not name or loc not in {"query", "header", "cookie", "path"}:
                 continue
             key = (loc, name.lower())
-            if key in seen:
-                # operation overrides path-level
-                params = [x for x in params if not (x.get("_loc") == loc and x.get("key", "").lower() == name.lower())]
-            seen.add(key)
-            example = p.get("example")
-            if example is None:
-                schema = p.get("schema") if isinstance(p.get("schema"), dict) else {}
-                example = schema.get("default", schema.get("example", ""))
-            params.append({
+            example = _param_example(spec, p)
+            value = "" if example is None else _scalar_text(example)
+            required = bool(p.get("required", False))
+            entry = {
                 "key": name,
-                "value": "" if example is None else str(example),
-                "disabled": not bool(p.get("required", False)) and loc == "query" and example in (None, ""),
-                "_loc": loc,
-                "_required": bool(p.get("required", False)),
-            })
-    headers = [{"key": p["key"], "value": p["value"], "disabled": p.get("disabled", False)} for p in params if p["_loc"] == "header"]
-    query = [{"key": p["key"], "value": p["value"], "disabled": p.get("disabled", False)} for p in params if p["_loc"] == "query"]
-    return headers, query
+                "value": value,
+                "disabled": not required and value == "",
+                "required": required,
+                "loc": loc,
+            }
+            if key in index:
+                merged[index[key]] = entry
+            else:
+                index[key] = len(merged)
+                merged.append(entry)
+    headers = [{"key": p["key"], "value": p["value"], "disabled": p["disabled"]} for p in merged if p["loc"] == "header"]
+    query = [{"key": p["key"], "value": p["value"], "disabled": p["disabled"]} for p in merged if p["loc"] == "query"]
+    cookies = [p for p in merged if p["loc"] == "cookie"]
+    paths = [p for p in merged if p["loc"] == "path"]
+    return {"headers": headers, "query": query, "cookies": cookies, "path": paths}
 
 
 def _openapi_to_collection(spec: dict, source_name: str = "") -> dict:
@@ -533,21 +852,28 @@ def _openapi_to_collection(spec: dict, source_name: str = "") -> dict:
     title = str(info.get("title") or source_name or "Imported OpenAPI")
     version = str(info.get("version") or "").strip()
     name = f"{title} {version}".strip() if version else title
-    base = _openapi_server_url(spec)
-    # collection-level vars
+    base, server_defaults = _openapi_server_url(spec)
+
     variables = [{"key": "baseUrl", "value": base, "type": "string"}]
+    seen_vars = {"baseUrl"}
+    for key, value in server_defaults.items():
+        if key not in seen_vars:
+            variables.append({"key": key, "value": value, "type": "string"})
+            seen_vars.add(key)
     auth = _openapi_security_to_auth(spec, spec.get("security"))
 
     paths = spec.get("paths") if isinstance(spec.get("paths"), dict) else {}
-    # Group by tag
     tag_folders: dict[str, list] = {}
     folder_order: list[str] = []
-    for path, path_item in paths.items():
+    for path, raw_path_item in paths.items():
+        path_item = _resolve_ref(spec, raw_path_item)
         if not isinstance(path_item, dict):
             continue
-        common_params = path_item.get("parameters")
         for method in ("get", "post", "put", "patch", "delete", "head", "options"):
             op = path_item.get(method)
+            if not isinstance(op, dict):
+                continue
+            op = _resolve_ref(spec, op)
             if not isinstance(op, dict):
                 continue
             tags = op.get("tags") if isinstance(op.get("tags"), list) and op.get("tags") else ["Default"]
@@ -558,38 +884,70 @@ def _openapi_to_collection(spec: dict, source_name: str = "") -> dict:
 
             op_name = str(op.get("summary") or op.get("operationId") or f"{method.upper()} {path}")
             raw_path = str(path)
-            # Convert {id} to :id for path vars, keep as {{}} friendly
             postman_path = raw_path.replace("{", ":").replace("}", "")
-            url_raw = "{{baseUrl}}" + (raw_path if raw_path.startswith("/") else "/" + raw_path)
-            headers, query = _openapi_params(op, path_item)
-            # ensure JSON accept/content-type hints
-            has_accept = any(h["key"].lower() == "accept" for h in headers)
-            body = _openapi_body(spec, op)
-            if body and not any(h["key"].lower() == "content-type" for h in headers):
-                if body.get("mode") == "raw":
-                    headers.append({"key": "Content-Type", "value": "application/json"})
-                elif body.get("mode") == "urlencoded":
-                    headers.append({"key": "Content-Type", "value": "application/x-www-form-urlencoded"})
-            if not has_accept:
-                headers.append({"key": "Accept", "value": "application/json"})
 
-            # path variables
+            consumes = op.get("consumes") if isinstance(op.get("consumes"), list) else (spec.get("consumes") if isinstance(spec.get("consumes"), list) else [])
+            produces = op.get("produces") if isinstance(op.get("produces"), list) else (spec.get("produces") if isinstance(spec.get("produces"), list) else [])
+            if not produces and isinstance(op.get("responses"), dict):
+                for code, response in op["responses"].items():
+                    response = _resolve_ref(spec, response)
+                    if str(code).startswith("2") and isinstance(response, dict) and isinstance(response.get("content"), dict):
+                        produces = [str(entry) for entry in response["content"].keys()]
+                        break
+
+            params = _openapi_params(spec, op, path_item)
+            headers = [dict(entry) for entry in params["headers"]]
+            query = params["query"]
+            cookies = params["cookies"]
+            path_params = params["path"]
+
+            query_pairs = []
+            for q in query:
+                if q.get("disabled"):
+                    continue
+                query_pairs.append(f"{quote(str(q['key']), safe='')}={quote(str(q['value']), safe='')}")
+            url_raw = "{{baseUrl}}" + (raw_path if raw_path.startswith("/") else "/" + raw_path)
+            if query_pairs:
+                url_raw += "?" + "&".join(query_pairs)
+
             path_vars = []
-            if isinstance(path_item.get("parameters"), list) or isinstance(op.get("parameters"), list):
-                for src in (path_item.get("parameters") or []), (op.get("parameters") or []):
-                    if not isinstance(src, list):
-                        continue
-                    for p in src:
-                        if isinstance(p, dict) and p.get("in") == "path":
-                            pname = str(p.get("name") or "")
-                            if pname and not any(v["key"] == pname for v in path_vars):
-                                path_vars.append({"key": pname, "value": f"{{{{{pname}}}}}"})
+            for p in path_params:
+                name_key = p["key"]
+                if not any(v["key"] == name_key for v in path_vars):
+                    path_vars.append({"key": name_key, "value": p["value"] if p["value"] != "" else "{{" + name_key + "}}"})
+                if p["value"] != "" and name_key not in seen_vars:
+                    variables.append({"key": name_key, "value": p["value"], "type": "string"})
+                    seen_vars.add(name_key)
+
+            cookie_parts = []
+            for c in cookies:
+                if c["value"] != "":
+                    cookie_parts.append(f"{c['key']}={c['value']}")
+                elif c.get("required"):
+                    cookie_parts.append(c["key"] + "={{" + c["key"] + "}}")
+            if cookie_parts:
+                cookie_value = "; ".join(cookie_parts)
+                existing_cookie = next((h for h in headers if h["key"].lower() == "cookie"), None)
+                if existing_cookie:
+                    existing_cookie["value"] = (existing_cookie["value"] + "; " if existing_cookie["value"] else "") + cookie_value
+                else:
+                    headers.append({"key": "Cookie", "value": cookie_value, "disabled": False})
+
+            body_pack = _openapi_body(spec, op, consumes)
+            body = None
+            body_type = None
+            if body_pack:
+                body, body_type = body_pack
+            if body and body_type and body.get("mode") != "formdata" and not any(h["key"].lower() == "content-type" for h in headers):
+                headers.append({"key": "Content-Type", "value": body_type})
+            if not any(h["key"].lower() == "accept" for h in headers):
+                headers.append({"key": "Accept", "value": str(produces[0]) if produces else "application/json"})
 
             req = {
                 "method": method.upper(),
                 "header": headers,
                 "url": {
-                    "raw": url_raw + ("?" + "&".join(f"{q['key']}={q['value']}" for q in query) if query else ""),
+                    "raw": url_raw,
                     "host": ["{{baseUrl}}"],
                     "path": [seg for seg in postman_path.lstrip("/").split("/") if seg],
                 },
@@ -598,16 +956,15 @@ def _openapi_to_collection(spec: dict, source_name: str = "") -> dict:
                 req["url"]["query"] = [{"key": q["key"], "value": q["value"], "disabled": q.get("disabled", False)} for q in query]
             if path_vars:
                 req["url"]["variable"] = path_vars
-                # also use {{var}} form in raw for our resolver
-                for v in path_vars:
-                    req["url"]["raw"] = req["url"]["raw"].replace("{" + v["key"] + "}", "{{" + v["key"] + "}}")
             if body:
                 req["body"] = body
 
-            op_security = op.get("security", spec.get("security"))
+            op_security = op.get("security") if "security" in op else spec.get("security")
             op_auth = _openapi_security_to_auth(spec, op_security)
             if op_auth:
                 req["auth"] = op_auth
+            elif op_security is not None:
+                req["auth"] = {"type": "none"}
 
             item = {
                 "name": op_name,
@@ -754,6 +1111,10 @@ def delete_environment(env_id: str):
     if scope in data:
         del data[scope]
         save_cookie_jars(data)
+    token_data = load_tokens()
+    if scope in token_data:
+        del token_data[scope]
+        save_tokens(token_data)
     return jsonify({"ok": True})
 
 
@@ -773,6 +1134,444 @@ def clear_cookies():
     data[_cookie_scope(scope_id)] = []
     save_cookie_jars(data)
     return jsonify({"ok": True})
+
+
+# --------------------------------------------------------------------------- #
+# OAuth 2.0 token cache (per environment/global scope)
+# --------------------------------------------------------------------------- #
+OAUTH_FINGERPRINT_KEYS = {
+    "grantType", "authUrl", "accessTokenUrl", "clientId", "scope",
+    "redirectUri", "usePkce", "clientAuth",
+}
+PENDING_OAUTH: dict = {}
+PENDING_OAUTH_TTL = 600  # seconds
+
+
+def load_tokens() -> dict:
+    data = _load(TOKENS_PATH, {})
+    return data if isinstance(data, dict) else {}
+
+
+def save_tokens(data: dict) -> None:
+    _save(TOKENS_PATH, data)
+
+
+def _oauth_fields(auth) -> dict:
+    """Turn a Postman-shaped auth object into a simple key/value map."""
+    if not isinstance(auth, dict):
+        return {}
+    out = {}
+    for field in auth.get("oauth2") or []:
+        if isinstance(field, dict) and field.get("key"):
+            value = field.get("value")
+            out[str(field["key"])] = "" if value is None else str(value)
+    return out
+
+
+def _oauth_fingerprint(auth) -> str:
+    """Stable key for one OAuth configuration (independent of secret values)."""
+    fields = _oauth_fields(auth)
+    pairs = sorted([[key, fields.get(key, "")] for key in OAUTH_FINGERPRINT_KEYS])
+    return json.dumps(pairs, separators=(",", ":"), ensure_ascii=False)
+
+
+def _get_stored_token(scope_id: str, fingerprint: str) -> dict | None:
+    data = load_tokens()
+    scope = data.get(_cookie_scope(scope_id))
+    if not isinstance(scope, dict):
+        return None
+    token = scope.get(fingerprint)
+    return token if isinstance(token, dict) else None
+
+
+def _store_token(scope_id: str, fingerprint: str, record: dict) -> None:
+    data = load_tokens()
+    scope = data.get(_cookie_scope(scope_id))
+    if not isinstance(scope, dict):
+        scope = {}
+        data[_cookie_scope(scope_id)] = scope
+    scope[fingerprint] = record
+    save_tokens(data)
+
+
+def _clear_stored_token(scope_id: str, fingerprint: str) -> None:
+    data = load_tokens()
+    scope = data.get(_cookie_scope(scope_id))
+    if isinstance(scope, dict):
+        scope.pop(fingerprint, None)
+        if not scope:
+            data.pop(_cookie_scope(scope_id), None)
+        save_tokens(data)
+
+
+def _token_expired(record: dict, skew: int = 30) -> bool:
+    try:
+        expires = float((record or {}).get("expiresAt") or 0)
+    except (TypeError, ValueError):
+        return False
+    return expires > 0 and expires <= time.time() + skew
+
+
+def _token_preview(token: str) -> str:
+    token = str(token or "")
+    if not token:
+        return ""
+    return "\u2022\u2022\u2022\u2022" + token[-4:] if len(token) > 4 else "\u2022\u2022\u2022\u2022"
+
+
+def _token_public(record: dict | None) -> dict:
+    if not record:
+        return {"hasToken": False}
+    token = str(record.get("accessToken") or "")
+    return {
+        "hasToken": bool(token),
+        "tokenType": str(record.get("tokenType") or "Bearer"),
+        "expiresAt": record.get("expiresAt") or 0,
+        "obtainedAt": record.get("obtainedAt") or 0,
+        "scope": str(record.get("scope") or ""),
+        "hasRefreshToken": bool(record.get("refreshToken")),
+        "expired": _token_expired(record),
+        "accessTokenPreview": _token_preview(token),
+    }
+
+
+def _token_record(payload: dict, previous: dict | None = None) -> dict:
+    if not isinstance(payload, dict):
+        raise ValueError("Token endpoint returned an invalid response")
+    access = payload.get("access_token")
+    if not access:
+        message = payload.get("error_description") or payload.get("error") or "No access token in the response"
+        raise ValueError(str(message))
+    try:
+        expires_in = float(payload.get("expires_in") or 0)
+    except (TypeError, ValueError):
+        expires_in = 0
+    record = {
+        "accessToken": str(access),
+        "tokenType": str(payload.get("token_type") or (previous or {}).get("tokenType") or "Bearer"),
+        "scope": str(payload.get("scope") or (previous or {}).get("scope") or ""),
+        "expiresAt": (time.time() + expires_in) if expires_in > 0 else 0,
+        "obtainedAt": time.time(),
+    }
+    refresh = payload.get("refresh_token") or (previous or {}).get("refreshToken")
+    if refresh:
+        record["refreshToken"] = str(refresh)
+    return record
+
+
+def _oauth_http_post(url: str, data: dict, fields: dict) -> dict:
+    headers = {"Accept": "application/json"}
+    auth = None
+    if str(fields.get("clientAuth") or "body") == "header" and fields.get("clientId"):
+        auth = (fields.get("clientId", ""), fields.get("clientSecret", ""))
+        data = {key: value for key, value in data.items() if key not in {"client_id", "client_secret"}}
+    try:
+        response = requests.post(url, data=data, headers=headers, auth=auth, timeout=30)
+    except requests.exceptions.RequestException as exc:
+        raise ValueError(f"Token request failed: {exc}") from exc
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if response.status_code >= 400:
+        message = (
+            payload.get("error_description")
+            or payload.get("error")
+            or response.text[:300]
+            or f"HTTP {response.status_code}"
+        )
+        raise ValueError(str(message))
+    return payload
+
+
+def _oauth_token_endpoint(fields: dict) -> str:
+    url = str(fields.get("accessTokenUrl") or fields.get("tokenUrl") or "").strip()
+    if not url:
+        raise ValueError("An access token URL is required")
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("The access token URL must start with http:// or https://")
+    return url
+
+
+def _oauth_request_token(auth: dict, grant: str, extra: dict | None = None) -> dict:
+    fields = _oauth_fields(auth)
+    url = _oauth_token_endpoint(fields)
+    data = {"grant_type": grant}
+    if fields.get("clientId"):
+        data["client_id"] = fields["clientId"]
+    if fields.get("clientSecret"):
+        data["client_secret"] = fields["clientSecret"]
+    if fields.get("scope"):
+        data["scope"] = fields["scope"]
+    if extra:
+        data.update({key: value for key, value in extra.items() if value not in (None, "")})
+    payload = _oauth_http_post(url, data, fields)
+    return _token_record(payload)
+
+
+def _pkce_verifier() -> str:
+    return secrets.token_urlsafe(64)
+
+
+def _pkce_challenge(verifier: str) -> str:
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _oauth_authorize_url(fields: dict, redirect_uri: str, state: str, challenge: str) -> str:
+    base = str(fields.get("authUrl") or "").strip()
+    if not base:
+        raise ValueError("An authorization URL is required")
+    if not base.lower().startswith(("http://", "https://")):
+        raise ValueError("The authorization URL must start with http:// or https://")
+    params = {
+        "response_type": "code",
+        "client_id": fields.get("clientId", ""),
+        "redirect_uri": redirect_uri,
+        "state": state,
+    }
+    if fields.get("scope"):
+        params["scope"] = fields["scope"]
+    if challenge:
+        params["code_challenge"] = challenge
+        params["code_challenge_method"] = "S256"
+    separator = "&" if "?" in base else "?"
+    return base + separator + urlencode(params)
+
+
+def _oauth_callback_page(ok: bool, message: str) -> str:
+    title = "Authorization complete" if ok else "Authorization failed"
+    color = "#3fb950" if ok else "#f85149"
+    safe_message = html.escape(str(message))
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{html.escape(title)}</title>
+<style>
+  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center;
+    font-family: system-ui, -apple-system, Segoe UI, sans-serif;
+    background: #0d1117; color: #e6edf3; }}
+  .card {{ max-width: 420px; padding: 28px 32px; border: 1px solid #30363d;
+    border-radius: 12px; background: #161b22; text-align: center; }}
+  h1 {{ margin: 0 0 8px; font-size: 18px; color: {color}; }}
+  p {{ margin: 0; color: #8b949e; line-height: 1.5; font-size: 14px; }}
+</style></head>
+<body><div class="card"><h1>{html.escape(title)}</h1><p>{safe_message}</p></div>
+<script>if ({str(ok).lower()}) setTimeout(function () {{ window.close(); }}, 1200);</script>
+</body></html>"""
+
+
+@app.post("/api/oauth/authorize-url")
+def oauth_authorize_url():
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    fields = _oauth_fields(auth)
+    redirect_uri = str(payload.get("redirectUri") or fields.get("redirectUri") or "").strip()
+    if not redirect_uri:
+        redirect_uri = request.host_url.rstrip("/") + "/oauth/callback"
+    state = secrets.token_urlsafe(24)
+    verifier = _pkce_verifier()
+    use_pkce = str(fields.get("usePkce") or "true").lower() not in {"false", "0", "no"}
+    challenge = _pkce_challenge(verifier) if use_pkce else ""
+    try:
+        url = _oauth_authorize_url(fields, redirect_uri, state, challenge)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    now = time.time()
+    for key in [k for k, value in PENDING_OAUTH.items() if now - value.get("createdAt", 0) > PENDING_OAUTH_TTL]:
+        PENDING_OAUTH.pop(key, None)
+    fingerprint = _oauth_fingerprint(auth)
+    PENDING_OAUTH[state] = {
+        "auth": auth,
+        "scopeId": str(payload.get("scopeId") or ""),
+        "fingerprint": fingerprint,
+        "verifier": verifier,
+        "redirectUri": redirect_uri,
+        "createdAt": now,
+    }
+    return jsonify({"url": url, "state": state, "fingerprint": fingerprint, "redirectUri": redirect_uri})
+
+
+@app.post("/api/oauth/token")
+def oauth_exchange_token():
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    code = str(payload.get("code") or "").strip()
+    state = str(payload.get("state") or "").strip()
+    if not code:
+        return jsonify({"error": "Authorization code is required"}), 400
+    pending = PENDING_OAUTH.pop(state, None) if state else None
+    redirect_uri = str(payload.get("redirectUri") or (pending or {}).get("redirectUri") or "").strip()
+    verifier = (pending or {}).get("verifier") or ""
+    try:
+        record = _oauth_request_token(auth, "authorization_code", {
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "code_verifier": verifier or None,
+        })
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    fingerprint = _oauth_fingerprint(auth)
+    _store_token(str(payload.get("scopeId") or ""), fingerprint, record)
+    return jsonify({**_token_public(record), "fingerprint": fingerprint})
+
+
+@app.post("/api/oauth/grant")
+def oauth_grant():
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    grant = str(payload.get("grantType") or "")
+    if grant not in {"client_credentials", "password"}:
+        return jsonify({"error": "Unsupported grant type"}), 400
+    fields = _oauth_fields(auth)
+    extra = None
+    if grant == "password":
+        username = str(fields.get("username") or "")
+        password = str(fields.get("password") or "")
+        if not username or not password:
+            return jsonify({"error": "Username and password are required"}), 400
+        extra = {"username": username, "password": password}
+    try:
+        record = _oauth_request_token(auth, grant, extra)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    fingerprint = _oauth_fingerprint(auth)
+    _store_token(str(payload.get("scopeId") or ""), fingerprint, record)
+    return jsonify({**_token_public(record), "fingerprint": fingerprint})
+
+
+@app.post("/api/oauth/refresh")
+def oauth_refresh():
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    scope_id = str(payload.get("scopeId") or "")
+    fingerprint = _oauth_fingerprint(auth)
+    record = _get_stored_token(scope_id, fingerprint)
+    if not record or not record.get("refreshToken"):
+        return jsonify({"error": "No refresh token is stored for this auth"}), 400
+    try:
+        new_record = _oauth_request_token(auth, "refresh_token", {"refresh_token": record["refreshToken"]})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not new_record.get("refreshToken"):
+        new_record["refreshToken"] = record["refreshToken"]
+    _store_token(scope_id, fingerprint, new_record)
+    return jsonify({**_token_public(new_record), "fingerprint": fingerprint})
+
+
+@app.post("/api/oauth/ensure")
+def oauth_ensure():
+    """Return a usable access token, refreshing or fetching one when needed."""
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    scope_id = str(payload.get("scopeId") or "")
+    fields = _oauth_fields(auth)
+    fingerprint = _oauth_fingerprint(auth)
+    record = _get_stored_token(scope_id, fingerprint)
+    refreshed = False
+
+    needs_token = not record or not record.get("accessToken") or _token_expired(record)
+    if needs_token and record and record.get("refreshToken"):
+        try:
+            new_record = _oauth_request_token(auth, "refresh_token", {"refresh_token": record["refreshToken"]})
+            if not new_record.get("refreshToken"):
+                new_record["refreshToken"] = record["refreshToken"]
+            record = new_record
+            _store_token(scope_id, fingerprint, record)
+            refreshed = True
+            needs_token = _token_expired(record)
+        except ValueError:
+            pass
+
+    grant = str(fields.get("grantType") or "")
+    if needs_token and grant == "client_credentials":
+        try:
+            record = _oauth_request_token(auth, "client_credentials")
+            _store_token(scope_id, fingerprint, record)
+            refreshed = True
+            needs_token = _token_expired(record)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    if needs_token and grant == "password" and fields.get("username") and fields.get("password"):
+        try:
+            record = _oauth_request_token(auth, "password", {
+                "username": fields["username"],
+                "password": fields["password"],
+            })
+            _store_token(scope_id, fingerprint, record)
+            refreshed = True
+            needs_token = _token_expired(record)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    if not record or not record.get("accessToken"):
+        return jsonify({"error": "Authorization required. Get a token first."}), 401
+    return jsonify({
+        "accessToken": record["accessToken"],
+        "tokenType": record.get("tokenType") or "Bearer",
+        "expiresAt": record.get("expiresAt") or 0,
+        "scope": record.get("scope") or "",
+        "refreshed": refreshed,
+        "fingerprint": fingerprint,
+    })
+
+
+@app.post("/api/oauth/status")
+def oauth_status():
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    fingerprint = _oauth_fingerprint(auth)
+    record = _get_stored_token(str(payload.get("scopeId") or ""), fingerprint)
+    return jsonify({**_token_public(record), "fingerprint": fingerprint})
+
+
+@app.post("/api/oauth/clear")
+def oauth_clear():
+    payload = request.get_json(silent=True) or {}
+    auth = payload.get("auth")
+    if not isinstance(auth, dict) or auth.get("type") != "oauth2":
+        return jsonify({"error": "OAuth 2 auth config required"}), 400
+    _clear_stored_token(str(payload.get("scopeId") or ""), _oauth_fingerprint(auth))
+    return jsonify({"ok": True})
+
+
+@app.get("/oauth/callback")
+def oauth_callback():
+    state = request.args.get("state", "")
+    code = request.args.get("code", "")
+    error = request.args.get("error")
+    error_description = request.args.get("error_description") or error
+    pending = PENDING_OAUTH.pop(state, None) if state else None
+    if error:
+        return _oauth_callback_page(False, str(error_description or "Authorization was denied"))
+    if not pending:
+        return _oauth_callback_page(False, "This authorization response is unknown or has expired. Start again from the app.")
+    if not code:
+        return _oauth_callback_page(False, "No authorization code was returned.")
+    try:
+        record = _oauth_request_token(pending["auth"], "authorization_code", {
+            "code": code,
+            "redirect_uri": pending.get("redirectUri", ""),
+            "code_verifier": pending.get("verifier") or None,
+        })
+        _store_token(pending.get("scopeId", ""), pending.get("fingerprint", ""), record)
+    except ValueError as exc:
+        return _oauth_callback_page(False, str(exc))
+    return _oauth_callback_page(True, "Token received. You can close this window.")
 
 
 # --------------------------------------------------------------------------- #

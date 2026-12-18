@@ -35,7 +35,7 @@
         </select>
       </label>
       <button id="editEnvBtn" class="btn ghost" title="Edit environment variables">Edit</button>
-      <button id="importBtn" class="btn ghost" title="Import a Postman collection, environment, or OpenAPI/Swagger spec">Import</button>
+      <button id="importBtn" class="btn ghost" title="Import a Postman collection, environment, OpenAPI/Swagger spec, or cURL command">Import</button>
       <button id="runCollectionBtn" class="btn primary">Run collection</button>
       <button id="exportReportBtn" class="btn ghost" disabled>Export report</button>
       <div class="more-wrap">
@@ -130,7 +130,7 @@
                   <option value="bearer">Bearer token</option>
                   <option value="basic">Basic auth</option>
                   <option value="apikey">API key</option>
-                  <option value="oauth2">OAuth 2 token</option>
+                  <option value="oauth2">OAuth 2.0</option>
                 </select>
               </label>
               <span id="authNote" class="meta"></span>
@@ -392,7 +392,7 @@
             <option value="bearer">Bearer token</option>
             <option value="basic">Basic auth</option>
             <option value="apikey">API key</option>
-            <option value="oauth2">OAuth 2 token</option>
+            <option value="oauth2">OAuth 2.0</option>
           </select>
         </label>
         <span id="scopeAuthNote" class="meta"></span>
@@ -815,6 +815,27 @@
     </div>
   </div>
 
+  <!-- Import -->
+  <div id="importModal" class="modal" hidden>
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Import</h3>
+        <button class="icon-btn" data-close="importModal">✕</button>
+      </div>
+      <p class="hint">Paste a Postman collection or environment JSON, an OpenAPI/Swagger spec, or one or more cURL commands. You can also pick a file (.json, .yaml, .yml, .sh, .txt).</p>
+      <label class="field">
+        <span class="field-label">Paste text</span>
+        <textarea id="importPaste" class="code" spellcheck="false" placeholder="curl 'https://api.example.com/users' -H 'Accept: application/json'"></textarea>
+      </label>
+      <p id="importCurlTargetNote" class="hint" hidden></p>
+      <div class="modal-foot">
+        <button id="importChooseFileBtn" class="btn ghost" type="button">Choose file…</button>
+        <button class="btn ghost" type="button" data-close="importModal">Cancel</button>
+        <button id="importPasteBtn" class="btn primary" type="button">Import</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Export -->
   <div id="exportModal" class="modal" hidden>
     <div class="modal-card wide">
@@ -839,6 +860,13 @@
           <div id="exportEnvironmentList" class="export-list"></div>
         </section>
       </div>
+      <div class="export-curl-row">
+        <span class="hint">cURL script: one <code>.sh</code> file with a comment for each request.</span>
+        <span class="export-curl-actions">
+          <button id="exportOpenCurlBtn" class="btn small ghost" type="button">Open request</button>
+          <button id="exportCollectionCurlBtn" class="btn small ghost" type="button">Active collection</button>
+        </span>
+      </div>
       <div class="modal-foot">
         <button class="btn ghost" type="button" data-close="exportModal">Cancel</button>
         <button id="exportSelectedBtn" class="btn primary" type="button">Export selected</button>
@@ -846,7 +874,7 @@
     </div>
   </div>
 
-  <input id="importFile" type="file" accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml" hidden />
+  <input id="importFile" type="file" accept=".json,.yaml,.yml,.sh,.txt,.curl,application/json,application/yaml,text/yaml,text/x-shellscript,text/plain" hidden />
   <div id="toast" class="toast" hidden></div>
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>

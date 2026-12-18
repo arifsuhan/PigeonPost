@@ -99,6 +99,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 
 - **Collections:** Postman → collection `...` menu → **Export** → Collection v2.1 → import the `.json`.
 - **Environments:** Postman → environment → **Export** → import the `.json`.
+- **OpenAPI / Swagger:** click **Import** and pick a `.json`, `.yaml` or `.yml` spec, or paste the spec text. OpenAPI 3.x and Swagger 2.0 are converted to a collection grouped by tag. The importer reads server URLs and server variables (`baseUrl`), path/query/header/cookie parameters with examples and defaults, `$ref` parameters/schemas/request bodies, JSON examples (`allOf`, `oneOf`, `anyOf`, enums and formats), urlencoded, multipart form-data and binary bodies, and security schemes (Bearer, Basic, API key in header/query/cookie, OAuth 2 flows). Operation-level `security: []` turns collection auth off for that request. A relative server URL uses `http://localhost` as the starting `baseUrl`.
 - Imports are stored by collection name; re-importing the same name replaces the previous copy.
 
 ---
@@ -110,6 +111,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Create a collection | **+ Collection** in the sidebar header |
 | Create a folder / subfolder | **+ Folder** in the tree, or **+** on any folder row to add a folder inside it |
 | Create a request | **+ Request** in the tree — fill the form, or switch to **Import cURL** and paste a command |
+| Import cURL commands | **Import** in the top bar — paste one or more cURL commands or pick a `.sh` / `.txt` file. Requests go into the active collection root. Use **⋯ → Import cURL…** on a collection or folder row to add them inside that folder. If no collection is active, a new **cURL import** collection is created |
 | Open a request | Left sidebar tree (folders nest and collapse). Each request opens in its own tab, so you can keep several open |
 | Find a request | Type in the **Find a request** box above the collection tree — only requests whose name matches stay, folders with no match hide, and collapsed folders open while the filter is set. The filter clears when you switch collection |
 | Switch between open requests | Click a tab above the request bar; use ‹ / › to scroll the tab strip when it is full |
@@ -126,14 +128,17 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Change method / URL | Top request bar |
 | Edit headers | **Headers** tab |
 | Edit query parameters | **Params** tab — tick a row to send it, or untick it to keep the row saved. The rows stay in sync with the URL query string. `{{variables}}` work in keys and values |
-| Set request auth | **Auth** tab — pick **Inherit from collection/folder**, **No auth**, **Bearer token**, **Basic auth**, **API key** (header or query) or **OAuth 2 token**, then type the values. The values can use `{{variables}}`. **Inherit** uses the nearest collection or folder auth; **No auth** turns it off for this request. The auth applies to **Send**, **Run collection**, the **cURL** tab and **History** |
-| Set request options | **Settings** tab — **Timeout (ms)** (100 to 300000, default 30000), **Follow redirects** (on by default) and **Verify SSL** (on by default). They apply to **Send**, **Run collection**, `pm.sendRequest` and history copies |
+| Set request auth | **Auth** tab — pick **Inherit from collection/folder**, **No auth**, **Bearer token**, **Basic auth**, **API key** (header or query) or **OAuth 2.0**, then type the values. The values can use `{{variables}}`. **Inherit** uses the nearest collection or folder auth; **No auth** turns it off for this request. The auth applies to **Send**, **Run collection**, the **cURL** tab and **History** |
+| Use OAuth 2.0 | In the **Auth** tab, pick **OAuth 2.0** and a grant type (**Authorization Code**, **Client Credentials** or **Password**). Fill the token URL, client ID, client secret and scope (and the authorization URL for Authorization Code). **Authorize** opens the provider sign-in page; **Get token** fetches a Client Credentials or Password token; **Refresh token** uses the saved refresh token; **Clear token** removes it. The status line shows the token preview and expiry. Tokens save per environment (or **Global**) and refresh before they expire. A **Static access token** field is also there if you want to send a fixed token. Client secrets, passwords and tokens are masked in reports, history and check diff, and left empty in export files |
+| Set request options | **Settings** tab — **Timeout (ms)** (100 to 300000, default 30000), **Follow redirects** (on by default), **Verify SSL** (on by default) and **Send cookies** (on by default). They apply to **Send**, **Run collection**, `pm.sendRequest` and history copies |
+| Manage cookies | **Settings** tab → **Cookie jar**. It lists the cookies for the active environment, or **Global** when no environment is active, with name, value, domain, path, flags and expiry. **Refresh** reloads the list; **Clear cookies** removes all cookies for that scope. Responses save their cookies after **Send**, **Run collection** and `pm.sendRequest`; matching cookies go with later requests when **Send cookies** is on. Each environment has its own jar |
 | Set collection or folder auth and scripts | **Settings** above the tree, or **Folder settings…** in a folder's **⋯** menu — edit auth, Pre-request and Tests scripts. Requests inside inherit them; request settings win, and a closer folder wins over the collection |
 | Set collection variables | **Settings** above the tree → **Collection variables** → fill name/value rows → **Save**. Use `{{name}}` in requests. An environment variable with the same name wins |
 | Save a response as an example | Send the request, then press **Save example** above the response. Give the example a name. Open the **Examples** tab to see the status, body, headers, time and date, or press **Delete** to remove one |
 | Compare two requests or responses | Press **Diff** beside **Save example**, or open **More → Check Diff** to compare any two requests in the active collection. Each side has its own **Request** list and **Response** list. Pick saved examples, the current response, or press **Run left live** / **Run right live** to send that request and add its response. Pick **Manual text (paste)…** to paste any text (plain text, JSON, XML) and compare it with the other side. The window compares the request (method, URL, headers and body) and the response (status, headers and body) side by side. **⇄ Swap sides** exchanges the two sides |
 | Edit the request body | **Body** tab — pick **None**, **Raw** (JSON, Text, XML, HTML or JavaScript), **x-www-form-urlencoded**, **form-data** (text fields and file uploads) or **Binary file**. File bytes are saved with the request so Send and Run collection can use them |
 | Import form-data from cURL | New request → **Import cURL** — `-F 'key=value'` and `-F 'file=@path'` create form-data fields. Pick the file again in the Body tab before you send it |
+| Read cURL flags | cURL import reads `-X`, `-H`, `--url`, `-d` / `--data-raw` / `--data-binary` / `--data-urlencode`, `--json`, `-u`, `--oauth2-bearer`, `-F`, `--form-string`, `-b`, `-A`, `-e`, `-L`, `-k`, `-m`, `--compressed`, `--head` and `--option=value` forms. `-L`, `-k` and `-m` set the request options. Multiple commands split on new lines, `;` or `&&`, and `#` comments are ignored |
 | Edit test script | **Tests** tab (JavaScript colours, `{{variables}}` in orange) |
 | Edit pre-request script | **Pre-request** tab (JavaScript colours, `{{variables}}` in orange) |
 | Send one request | **Send**, or **Ctrl+Enter** (Cmd+Enter on macOS) |
@@ -156,6 +161,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Rename a folder | **⋯** on the folder row → **Rename folder** |
 | Rename an environment | Change the name in **Edit** |
 | Export collections and environments | **More** menu in the top bar → **Export…**, tick the items (the **Select all** button ticks or clears a whole list), then **Export selected**. Each collection becomes a Postman collection JSON file and each environment becomes a Postman environment JSON file. |
+| Export as cURL | **⋯** on a request, folder or collection row → **Export as cURL**, or **More → Export…** → **Open request** / **Active collection**. Downloads one `.sh` file with a comment for each request. You can import that file again with **Import** |
 | Show the Tests or Pre-request editor full screen | **Full screen** in the **Tests** or **Pre-request** tab; press **Esc** or **Exit full screen** to go back |
 | Delete a collection | ✕ next to the selected collection name in the sidebar |
 | Delete an environment | **Edit** → **Delete environment** in the modal (open while it is selected) |
@@ -165,7 +171,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Export results | **Export JSON** / **Export HTML** / **Export CSV** in the report window. The export covers the report on screen: the live result or the selected saved run. JSON and HTML have the request details, tests, response headers and response body for each request. CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error |
 | Manage variables | **Environment** dropdown + **Edit**. Tick **Secret** on a row to show its value as a password field and replace it with `[secret]` in the runner report, saved reports, exports and history. Exported secret values are empty with type `secret` |
 
-Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
+Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Cookies go to `data/cookies.json`, with one jar per environment and one for **Global**. OAuth 2 tokens go to `data/tokens.json`, with one scope per environment and one for **Global**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme.
 
 ### Test data modes
 
@@ -187,10 +193,11 @@ A matrix links one imported collection to one dataset: every request in the coll
 Run the tests:
 
 ```bash
-node --test tests/history_copy.test.mjs tests/code_snippets.test.mjs tests/features.test.mjs
+node --test tests/history_copy.test.mjs tests/code_snippets.test.mjs tests/features.test.mjs tests/runner_scope.test.mjs tests/oauth.test.mjs tests/curl_io.test.mjs
+.venv/bin/python -m unittest discover -s tests -p "test_*.py"
 ```
 
-The history test checks that raw, x-www-form-urlencoded, form-data and binary bodies stay intact when a history entry is copied after the original collection or request is gone. The snippet test checks the cURL, JavaScript and Python code, request options and body types. The features test checks drag-and-drop moves, collection variables, saved examples and matrix checks. They need no extra packages.
+The history test checks that raw, x-www-form-urlencoded, form-data and binary bodies stay intact when a history entry is copied after the original collection or request is gone. The snippet test checks the cURL, JavaScript and Python code, request options and body types. The features test checks drag-and-drop moves, collection variables, saved examples and matrix checks. The runner scope test checks that a run uses its picked collection, environment and cookie jar. The cURL test checks cURL flags, bulk command splitting, the cURL `.sh` export and the import/export round trip for raw, form-data and urlencoded requests. The OAuth Node test checks token headers, caching, refresh, masking, export scrubbing and the code snippet placeholder. The Python OAuth test checks the token routes with a fake token endpoint: token fetch, refresh on expiry, password grant, PKCE callback replay and scope separation. The Python OpenAPI test checks OpenAPI 3 and Swagger 2 conversion: server variables, `$ref` values, examples, parameters, body types, security schemes, operation-level auth off, relative server URLs and the import route. The Node tests need no extra packages; the Python tests use the app's virtual environment.
 
 ## Project Layout
 
@@ -207,7 +214,12 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 ├── tests/
 │   ├── history_copy.test.mjs   # History copy test (Node, no packages)
 │   ├── code_snippets.test.mjs  # Code snippet test (Node, no packages)
-│   └── features.test.mjs       # Drag-and-drop, collection variables, examples and matrix checks
+│   ├── features.test.mjs       # Drag-and-drop, collection variables, examples and matrix checks
+│   ├── runner_scope.test.mjs   # Run scope: picked collection, environment and cookie jar
+│   ├── oauth.test.mjs          # OAuth 2 headers, token cache, masking and export scrubbing
+│   ├── curl_io.test.mjs        # cURL parser, bulk split, .sh export and round trip
+│   ├── test_oauth.py           # OAuth 2 token routes (fake token endpoint)
+│   └── test_openapi.py         # OpenAPI 3 / Swagger 2 import conversion
 ├── samples/
 │   ├── demo.postman_collection.json
 │   └── demo.postman_environment.json
@@ -216,7 +228,9 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
     ├── environments.json
     ├── testdata.json       # Saved datasets + matrices
     ├── history.json        # Recent sent requests
-    └── reports.json        # Saved run reports
+    ├── reports.json        # Saved run reports
+    ├── cookies.json        # Cookie jar per environment and Global
+    └── tokens.json         # OAuth 2 tokens per environment and Global
 ```
 
 ## Backend API (for reference)
@@ -226,7 +240,7 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 | `GET` | `/` | Web UI |
 | `GET` | `/api/collections` | List imported collections |
 | `GET` | `/api/collections/<id>` | Raw collection JSON |
-| `POST` | `/api/import` | Import `{ "collection": {...} }` |
+| `POST` | `/api/import` | Import `{ "collection": {...} }`, `{ "specText": "..." }` or a Postman collection; OpenAPI/Swagger specs are converted first |
 | `PUT` | `/api/collections/<id>` | Save edits |
 | `DELETE` | `/api/collections/<id>` | Delete a collection |
 | `GET` | `/api/environments` | List environments |
@@ -240,6 +254,16 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 | `GET` | `/api/history` | List recent sent requests (newest first) |
 | `POST` | `/api/history` | Add one history entry; keeps the last 50 |
 | `DELETE` | `/api/history` | Clear the history |
+| `GET` | `/api/cookies?scopeId=…` | List cookies for one environment or Global |
+| `DELETE` | `/api/cookies?scopeId=…` | Clear cookies for one environment or Global |
+| `POST` | `/api/oauth/authorize-url` | Build the sign-in URL and save the pending PKCE state |
+| `GET` | `/oauth/callback` | Receive the provider redirect, exchange the code and save the token |
+| `POST` | `/api/oauth/token` | Exchange an authorization code for a token |
+| `POST` | `/api/oauth/grant` | Fetch a token with the Client Credentials or Password grant |
+| `POST` | `/api/oauth/ensure` | Return a valid token, refreshing or fetching one when needed |
+| `POST` | `/api/oauth/refresh` | Refresh the saved token |
+| `POST` | `/api/oauth/status` | Token preview, expiry and flags (no secret token value) |
+| `POST` | `/api/oauth/clear` | Delete the token for one auth and scope |
 | `GET` | `/api/reports` | List saved run summaries |
 | `POST` | `/api/reports` | Save a run `{ at, collectionId, collectionName, results }`; keeps the last 10 |
 | `GET` | `/api/reports/<id>` | One saved run with full results |
@@ -301,4 +325,4 @@ Stop the server, then:
 rm -rf data
 ```
 
-This deletes all imported collections, environments, test datasets and matrices, request history and saved run reports. Restart the app for a clean workspace.
+This deletes all imported collections, environments, test datasets and matrices, request history, saved run reports, cookies and OAuth 2 tokens. Restart the app for a clean workspace.
