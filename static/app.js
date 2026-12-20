@@ -73,6 +73,25 @@ const state = {
   diffRunning: false,         // a "Run live" request is in progress
   diffManualLeft: "",         // pasted text on the left Check Diff side
   diffManualRight: "",        // pasted text on the right Check Diff side
+  proxy: {
+    running: false,
+    host: "0.0.0.0",
+    port: 8080,
+    config: null,
+    error: "",
+    caReady: false,
+    captures: [],
+    selected: new Set(),
+    pending: [],
+    knownPending: new Set(),
+    pendingKey: "",
+    pendingDraft: null,
+    editorKey: "",
+    detailId: null,
+    detail: null,
+    pollTimer: null,
+    saving: false,
+  },
 };
 
 /* ------------------------------------------------------------------ */
@@ -271,9 +290,25 @@ function formatBytes(n) {
 function showModal(id) { $("#" + id).hidden = false; }
 function hideModal(id) { $("#" + id).hidden = true; }
 
+function isProxyStandalone() {
+  return document.documentElement.classList.contains("proxy-standalone");
+}
+
 /* Close a modal from a user click. The run window stays open during a run. */
 function closeModal(id) {
   if (id === "runnerModal" && state.runnerRunning) return;
+  if (id === "proxyModal") {
+    state.proxy.open = false;
+    if (!state.proxy.running) stopProxyPolling();
+    if (isProxyStandalone()) {
+      hideModal(id);
+      window.close();
+      setTimeout(() => {
+        if (!window.closed) window.location.href = window.location.pathname;
+      }, 150);
+      return;
+    }
+  }
   hideModal(id);
 }
 
@@ -7393,6 +7428,823 @@ async function deleteMatrix() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Proxy capture window                                               */
+/* ------------------------------------------------------------------ */
+const PROXY_CONFIG_KEY = "mp-proxy-config";
+const PROXY_POLL_MS = 1000;
+
+function proxyModalOpen() {
+  const modal = $("#proxyModal");
+  return !!(modal && !modal.hidden);
+}
+
+function proxyPendingKey(item) {
+  return `${item.id}:${item.phase}`;
+}
+
+function proxyHeadersText(pairs) {
+  return (pairs || []).map(([key, value]) => `${key}: ${value}`).join("\n");
+}
+
+function proxyTextToHeaders(text) {
+  const out = [];
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const at = line.indexOf(":");
+    if (at <= 0) throw new Error(`Header line must be "Key: Value": ${line}`);
+    out.push([line.slice(0, at).trim(), line.slice(at + 1).trim()]);
+  }
+  return out;
+}
+
+function proxyDraftFromPending(item) {
+  if (item.phase === "request") {
+    return {
+      phase: "request",
+      method: item.method || "GET",
+      url: item.url || "",
+      headers: proxyHeadersText(item.headers),
+      body: item.body || "",
+    };
+  }
+  return {
+    phase: "response",
+    status: String(item.status ?? ""),
+    responseHeaders: proxyHeadersText(item.responseHeaders),
+    responseBody: item.responseBody || "",
+  };
+}
+
+function proxyMethodOptions(current) {
+  const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+  const value = String(current || "GET").toUpperCase();
+  if (!methods.includes(value)) methods.unshift(value);
+  return methods.map((method) =>
+    `<option value="${esc(method)}"${method === value ? " selected" : ""}>${esc(method)}</option>`
+  ).join("");
+}
+
+function proxyPreview(text, limit = 50000) {
+  const value = String(text ?? "");
+  if (value.length <= limit) return value;
+  return `${value.slice(0, limit)}\n… (preview cut at ${limit} characters)`;
+}
+
+function proxyBodyBlock(info) {
+  if (!info) return '<p class="hint">No body</p>';
+  if (info.bodyBinary) {
+    return `<p class="hint">Binary body (${Number(info.bodySize) || 0} bytes). It is not shown.</p>`;
+  }
+  const body = info.body || "";
+  const cut = info.bodyTruncated ? '<p class="hint">Body was cut at 2 MB.</p>' : "";
+  if (!body) return `${cut || '<p class="hint">Empty body</p>'}`;
+  return `<pre class="proxy-pre">${esc(proxyPreview(body))}</pre>${cut}`;
+}
+
+function loadProxyConfig() {
+  try {
+    const raw = localStorage.getItem(PROXY_CONFIG_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function proxyFormConfig() {
+  return {
+    host: ($("#proxyHost")?.value || "0.0.0.0").trim(),
+    port: Number($("#proxyPort")?.value),
+    mockEnabled: !!$("#proxyMockEnabled")?.checked,
+    mockTarget: ($("#proxyMockTarget")?.value || "").trim(),
+    breakRequest: !!$("#proxyBreakRequest")?.checked,
+    breakResponse: !!$("#proxyBreakResponse")?.checked,
+  };
+}
+
+function saveProxyConfigFromInputs() {
+  try {
+    localStorage.setItem(PROXY_CONFIG_KEY, JSON.stringify(proxyFormConfig()));
+  } catch { /* storage unavailable */ }
+}
+
+function applyProxyConfig(config) {
+  const cfg = config || {};
+  const host = $("#proxyHost");
+  const port = $("#proxyPort");
+  const mockEnabled = $("#proxyMockEnabled");
+  const mockTarget = $("#proxyMockTarget");
+  const breakRequest = $("#proxyBreakRequest");
+  const breakResponse = $("#proxyBreakResponse");
+  if (host) host.value = cfg.host || "0.0.0.0";
+  if (port) port.value = cfg.port || 8080;
+  if (mockEnabled) mockEnabled.checked = !!cfg.mockEnabled;
+  if (mockTarget) mockTarget.value = cfg.mockTarget || "";
+  if (breakRequest) breakRequest.checked = !!cfg.breakRequest;
+  if (breakResponse) breakResponse.checked = !!cfg.breakResponse;
+  updateProxyClientHint();
+}
+
+function updateProxyClientHint() {
+  const hint = $("#proxyClientHint");
+  if (!hint) return;
+  const host = ($("#proxyHost")?.value || "0.0.0.0").trim();
+  const port = Number($("#proxyPort")?.value) || 8080;
+  const shown = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+  const hostPart = shown.includes(":") && !shown.startsWith("[") ? `[${shown}]` : shown;
+  hint.textContent = `http://${hostPart}:${port}`;
+}
+
+function ensureProxyCollectionName() {
+  const input = $("#proxyCollectionName");
+  if (!input || input.value.trim()) return;
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  input.value = `Proxy Captures ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
+function applyProxyStatus(status, { notify = true } = {}) {
+  const p = state.proxy;
+  p.running = !!status.running;
+  p.host = status.host || p.host;
+  p.port = status.port || p.port;
+  p.caReady = !!status.caReady;
+  p.error = status.error || "";
+  if (status.config) p.config = status.config;
+  p.captures = Array.isArray(status.captures) ? status.captures : [];
+  const pending = Array.isArray(status.pending) ? status.pending : [];
+  const keys = pending.map(proxyPendingKey);
+  const newOnes = notify ? pending.filter((item) => !p.knownPending.has(proxyPendingKey(item))) : [];
+  p.pending = pending;
+  p.knownPending = new Set(keys);
+  if (newOnes.length) {
+    const first = newOnes[0];
+    const extra = newOnes.length > 1 ? ` (+${newOnes.length - 1} more)` : "";
+    const where = proxyModalOpen() ? "" : " Open More → Proxy.";
+    toast(`Proxy ${first.phase} breakpoint waiting: ${first.method} ${first.url}${extra}.${where}`);
+  }
+
+  const ids = new Set(p.captures.map((item) => item.id));
+  p.selected = new Set([...p.selected].filter((id) => ids.has(id)));
+  if (p.detailId && !ids.has(p.detailId)) {
+    p.detailId = null;
+    p.detail = null;
+  }
+  if (!pending.length) {
+    p.pendingKey = "";
+    p.pendingDraft = null;
+    p.editorKey = "";
+  } else if (!p.pendingKey || !keys.includes(p.pendingKey)) {
+    p.pendingKey = keys[0];
+    p.pendingDraft = proxyDraftFromPending(pending[0]);
+    p.editorKey = "";
+  } else if (!p.pendingDraft) {
+    const current = pending.find((item) => proxyPendingKey(item) === p.pendingKey) || pending[0];
+    p.pendingDraft = proxyDraftFromPending(current);
+    p.editorKey = "";
+  }
+}
+
+function updateProxyButtons() {
+  const p = state.proxy;
+  const count = $("#proxyCaptureCount");
+  if (count) {
+    count.textContent = p.captures.length
+      ? `${p.captures.length} captured · ${p.selected.size} selected`
+      : "0";
+  }
+  const allSelected = p.captures.length > 0 && p.captures.every((item) => p.selected.has(item.id));
+  const selectAll = $("#proxySelectAllBtn");
+  if (selectAll) {
+    selectAll.textContent = allSelected ? "Clear selection" : "Select all";
+    selectAll.disabled = !p.captures.length;
+  }
+  const clearBtn = $("#proxyClearBtn");
+  if (clearBtn) clearBtn.disabled = p.running || !p.captures.length || p.pending.length > 0;
+  const saveBtn = $("#proxySaveBtn");
+  if (saveBtn) {
+    saveBtn.disabled = p.running || p.saving || !p.selected.size;
+    saveBtn.textContent = p.saving ? "Saving…" : "Save selected";
+  }
+}
+
+function renderProxyPendingEditor(pending) {
+  const editor = $("#proxyPendingEditor");
+  if (!editor) return;
+  const draft = state.proxy.pendingDraft || proxyDraftFromPending(pending);
+  if (pending.phase === "request") {
+    const bodyDisabled = pending.bodyBinary || pending.bodyTruncated;
+    const bodyNote = pending.bodyBinary
+      ? '<p class="hint">Binary body. It cannot be edited or saved.</p>'
+      : pending.bodyTruncated
+        ? '<p class="hint">Body was cut at 2 MB and cannot be edited.</p>'
+        : "";
+    editor.innerHTML = `
+      <div class="proxy-editor-head">
+        <span class="field-label">Request</span>
+        <span class="meta">${esc(pending.method)} ${esc(pending.url)}</span>
+      </div>
+      <div class="proxy-editor-row">
+        <label class="field proxy-editor-method">
+          <span class="field-label">Method</span>
+          <select id="proxyEditMethod">${proxyMethodOptions(draft.method)}</select>
+        </label>
+        <label class="field proxy-editor-url">
+          <span class="field-label">URL</span>
+          <input id="proxyEditUrl" type="text" spellcheck="false" autocomplete="off" value="${esc(draft.url)}" />
+        </label>
+      </div>
+      <label class="field">
+        <span class="field-label">Headers — one per line, Key: Value</span>
+        <textarea id="proxyEditHeaders" class="code mini" spellcheck="false">${esc(draft.headers)}</textarea>
+      </label>
+      <label class="field">
+        <span class="field-label">Body</span>
+        <textarea id="proxyEditBody" class="code mini" spellcheck="false" ${bodyDisabled ? "disabled" : ""}>${esc(draft.body)}</textarea>
+      </label>
+      ${bodyNote}
+      <div class="proxy-editor-actions">
+        <button id="proxyContinueBtn" class="btn primary" type="button">Continue</button>
+        <button id="proxyAbortBtn" class="btn ghost danger" type="button">Abort</button>
+      </div>`;
+  } else {
+    const bodyDisabled = pending.responseBodyBinary || pending.responseBodyTruncated;
+    const bodyNote = pending.responseBodyBinary
+      ? '<p class="hint">Binary response body. It cannot be edited.</p>'
+      : pending.responseBodyTruncated
+        ? '<p class="hint">Response body was cut at 2 MB and cannot be edited.</p>'
+        : "";
+    editor.innerHTML = `
+      <div class="proxy-editor-head">
+        <span class="field-label">Response</span>
+        <span class="meta">${esc(pending.method)} ${esc(pending.url)}</span>
+      </div>
+      <label class="field proxy-editor-method">
+        <span class="field-label">Status code</span>
+        <input id="proxyEditStatus" type="number" min="100" max="599" step="1" value="${esc(draft.status)}" />
+      </label>
+      <label class="field">
+        <span class="field-label">Headers — one per line, Key: Value</span>
+        <textarea id="proxyEditResponseHeaders" class="code mini" spellcheck="false">${esc(draft.responseHeaders)}</textarea>
+      </label>
+      <label class="field">
+        <span class="field-label">Body</span>
+        <textarea id="proxyEditResponseBody" class="code mini" spellcheck="false" ${bodyDisabled ? "disabled" : ""}>${esc(draft.responseBody)}</textarea>
+      </label>
+      ${bodyNote}
+      <div class="proxy-editor-actions">
+        <button id="proxyContinueBtn" class="btn primary" type="button">Continue</button>
+        <button id="proxyAbortBtn" class="btn ghost danger" type="button">Abort</button>
+      </div>`;
+  }
+
+  const sync = () => {
+    const target = state.proxy.pendingDraft;
+    if (!target) return;
+    if (pending.phase === "request") {
+      target.method = $("#proxyEditMethod")?.value || "GET";
+      target.url = $("#proxyEditUrl")?.value || "";
+      target.headers = $("#proxyEditHeaders")?.value || "";
+      target.body = $("#proxyEditBody")?.value || "";
+    } else {
+      target.status = $("#proxyEditStatus")?.value || "";
+      target.responseHeaders = $("#proxyEditResponseHeaders")?.value || "";
+      target.responseBody = $("#proxyEditResponseBody")?.value || "";
+    }
+  };
+  const fields = pending.phase === "request"
+    ? ["#proxyEditMethod", "#proxyEditUrl", "#proxyEditHeaders", "#proxyEditBody"]
+    : ["#proxyEditStatus", "#proxyEditResponseHeaders", "#proxyEditResponseBody"];
+  fields.forEach((selector) => {
+    const el = $(selector);
+    if (!el) return;
+    el.addEventListener("input", sync);
+    el.addEventListener("change", sync);
+  });
+  $("#proxyContinueBtn")?.addEventListener("click", continueProxyBreakpoint);
+  $("#proxyAbortBtn")?.addEventListener("click", abortProxyBreakpoint);
+}
+
+function renderProxyPending() {
+  const wrap = $("#proxyPendingWrap");
+  if (!wrap) return;
+  const p = state.proxy;
+  if (!p.pending.length) {
+    wrap.hidden = true;
+    const list = $("#proxyPendingList");
+    if (list) list.innerHTML = "";
+    const editor = $("#proxyPendingEditor");
+    if (editor) editor.innerHTML = "";
+    p.editorKey = "";
+    return;
+  }
+  wrap.hidden = false;
+  const count = $("#proxyPendingCount");
+  if (count) count.textContent = `${p.pending.length} waiting`;
+  const list = $("#proxyPendingList");
+  if (list) {
+    list.innerHTML = "";
+    p.pending.forEach((item) => {
+      const key = proxyPendingKey(item);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "proxy-pending-item" + (key === p.pendingKey ? " active" : "");
+      btn.innerHTML =
+        `<span class="proxy-phase">${item.phase === "request" ? "Request" : "Response"}</span>` +
+        `<span class="proxy-pending-url">${esc(item.method)} ${esc(item.url)}</span>`;
+      btn.addEventListener("click", () => selectProxyPending(item));
+      list.appendChild(btn);
+    });
+  }
+  const current = p.pending.find((item) => proxyPendingKey(item) === p.pendingKey) || p.pending[0];
+  if (proxyPendingKey(current) !== p.pendingKey || !p.pendingDraft) {
+    p.pendingKey = proxyPendingKey(current);
+    p.pendingDraft = proxyDraftFromPending(current);
+    p.editorKey = "";
+  }
+  if (p.editorKey !== p.pendingKey) {
+    p.editorKey = p.pendingKey;
+    renderProxyPendingEditor(current);
+  }
+}
+
+function selectProxyPending(item) {
+  const p = state.proxy;
+  const key = proxyPendingKey(item);
+  if (p.pendingKey === key) return;
+  p.pendingKey = key;
+  p.pendingDraft = proxyDraftFromPending(item);
+  p.editorKey = "";
+  renderProxyPending();
+}
+
+async function continueProxyBreakpoint() {
+  const p = state.proxy;
+  const pending = p.pending.find((item) => proxyPendingKey(item) === p.pendingKey);
+  const draft = p.pendingDraft;
+  if (!pending || !draft) return;
+  let payload;
+  try {
+    if (pending.phase === "request") {
+      payload = {
+        method: String(draft.method || "GET").trim(),
+        url: String(draft.url || "").trim(),
+        headers: proxyTextToHeaders(draft.headers),
+      };
+      if (!pending.bodyBinary && !pending.bodyTruncated) payload.body = draft.body;
+    } else {
+      const status = Number(draft.status);
+      if (!Number.isInteger(status)) throw new Error("Status must be a number from 100 to 599");
+      payload = { status, headers: proxyTextToHeaders(draft.responseHeaders) };
+      if (!pending.responseBodyBinary && !pending.responseBodyTruncated) payload.body = draft.responseBody;
+    }
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  try {
+    await api(`/api/proxy/breakpoints/${pending.id}/continue`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    p.pendingKey = "";
+    p.pendingDraft = null;
+    p.editorKey = "";
+    await refreshProxyStatus({ notify: false });
+  } catch (err) {
+    toast(err.message, true);
+    await refreshProxyStatus({ notify: false });
+  }
+}
+
+async function abortProxyBreakpoint() {
+  const p = state.proxy;
+  const pending = p.pending.find((item) => proxyPendingKey(item) === p.pendingKey);
+  if (!pending) return;
+  try {
+    await api(`/api/proxy/breakpoints/${pending.id}/abort`, { method: "POST" });
+    p.pendingKey = "";
+    p.pendingDraft = null;
+    p.editorKey = "";
+    await refreshProxyStatus({ notify: false });
+  } catch (err) {
+    toast(err.message, true);
+    await refreshProxyStatus({ notify: false });
+  }
+}
+
+function renderProxyDetail() {
+  const wrap = $("#proxyDetail");
+  if (!wrap) return;
+  const detail = state.proxy.detail;
+  if (!detail) {
+    wrap.hidden = true;
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.hidden = false;
+  const req = detail.request || {};
+  const resp = detail.response;
+  const reqStatus = resp
+    ? `<div class="proxy-detail-line">
+         <span class="proxy-http-status ${resp.status < 400 ? "ok" : "bad"}">${esc(resp.status)} ${esc(resp.statusText || "")}</span>
+         <span class="meta">${Number(detail.durationMs) || 0} ms</span>
+       </div>
+       <div class="proxy-detail-label">Headers</div>
+       <pre class="proxy-pre">${esc(proxyHeadersText(resp.headers) || "(none)")}</pre>
+       <div class="proxy-detail-label">Body</div>
+       ${proxyBodyBlock(resp)}`
+    : `<p class="hint">${esc(detail.error || "No response")}</p>`;
+  wrap.innerHTML = `
+    <div class="proxy-detail-head">
+      <span class="field-label">Call details</span>
+      <button id="proxyDetailCloseBtn" class="icon-btn" type="button" title="Close details" aria-label="Close details">✕</button>
+    </div>
+    <div class="proxy-detail-grid">
+      <section class="proxy-detail-section">
+        <h4>Request</h4>
+        <div class="proxy-detail-line">
+          <span class="method m-${esc(req.method || detail.method)}">${esc(req.method || detail.method)}</span>
+          <code>${esc(req.url || detail.url)}</code>
+        </div>
+        <div class="proxy-detail-label">Headers</div>
+        <pre class="proxy-pre">${esc(proxyHeadersText(req.headers) || "(none)")}</pre>
+        <div class="proxy-detail-label">Body</div>
+        ${proxyBodyBlock(req)}
+      </section>
+      <section class="proxy-detail-section">
+        <h4>Response</h4>
+        ${reqStatus}
+      </section>
+    </div>`;
+  $("#proxyDetailCloseBtn")?.addEventListener("click", () => {
+    state.proxy.detailId = null;
+    state.proxy.detail = null;
+    renderProxyCaptures();
+  });
+}
+
+function renderProxyCaptures() {
+  const wrap = $("#proxyCaptureTable");
+  if (!wrap) return;
+  const p = state.proxy;
+  if (!p.captures.length) {
+    wrap.innerHTML = '<p class="empty proxy-empty">No captured calls yet. Start the proxy and send traffic through it.</p>';
+    renderProxyDetail();
+    return;
+  }
+  const rows = p.captures.map((capture) => {
+    const flags = [];
+    if (capture.flags?.mock) flags.push("mock");
+    if (capture.flags?.requestEdited) flags.push("req edited");
+    if (capture.flags?.responseEdited) flags.push("resp edited");
+    if (capture.flags?.aborted) flags.push("aborted");
+    if (capture.flags?.timedOut) flags.push("timeout");
+    if (capture.binary) flags.push("binary");
+    if (capture.truncated) flags.push("cut");
+    const status = capture.status ?? (capture.error ? "Error" : "…");
+    const statusClass = capture.error || (capture.status && capture.status >= 400)
+      ? "bad"
+      : capture.status ? "ok" : "muted";
+    const active = p.detailId === capture.id ? " active" : "";
+    return `<tr class="proxy-row${active}" data-id="${esc(capture.id)}">
+      <td><input type="checkbox" class="proxy-row-check" data-id="${esc(capture.id)}" ${p.selected.has(capture.id) ? "checked" : ""} aria-label="Select captured call" title="Select this call" /></td>
+      <td><span class="method m-${esc(capture.method)}">${esc(capture.method)}</span></td>
+      <td>
+        <div class="proxy-url" title="${esc(capture.url)}">${esc(capture.url)}</div>
+        ${flags.length ? `<div class="proxy-flags">${flags.map((flag) => `<span>${esc(flag)}</span>`).join("")}</div>` : ""}
+      </td>
+      <td><span class="proxy-http-status ${statusClass}">${esc(status)}</span></td>
+      <td class="proxy-duration">${Number(capture.durationMs) || 0} ms</td>
+    </tr>`;
+  }).join("");
+  wrap.innerHTML = `<table class="proxy-table">
+    <thead><tr><th class="proxy-check-col"></th><th>Method</th><th>URL</th><th>Status</th><th>Time</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>`;
+  wrap.querySelectorAll(".proxy-row-check").forEach((box) => {
+    box.addEventListener("change", () => {
+      const id = box.dataset.id;
+      if (box.checked) p.selected.add(id);
+      else p.selected.delete(id);
+      updateProxyButtons();
+    });
+  });
+  wrap.querySelectorAll(".proxy-row").forEach((row) => {
+    row.addEventListener("click", (event) => {
+      if (event.target.closest("input")) return;
+      openProxyDetail(row.dataset.id);
+    });
+  });
+  renderProxyDetail();
+}
+
+async function openProxyDetail(id) {
+  try {
+    state.proxy.detail = await api(`/api/proxy/captures/${id}`);
+    state.proxy.detailId = id;
+    renderProxyCaptures();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderProxy() {
+  if (!proxyModalOpen()) return;
+  const p = state.proxy;
+  const hostInput = $("#proxyHost");
+  const portInput = $("#proxyPort");
+  if (hostInput) hostInput.disabled = p.running;
+  if (portInput) portInput.disabled = p.running;
+  const toggle = $("#proxyToggleBtn");
+  if (toggle) {
+    toggle.textContent = p.running ? "Stop" : "Start";
+    toggle.classList.toggle("primary", !p.running);
+    toggle.classList.toggle("ghost", p.running);
+  }
+  const status = $("#proxyStatus");
+  if (status) {
+    status.textContent = p.running
+      ? `Running on ${p.host}:${p.port}`
+      : (p.error ? `Stopped · ${p.error}` : "Stopped");
+    status.classList.toggle("running", p.running);
+    status.classList.toggle("stopped", !p.running);
+    status.title = p.error || "";
+  }
+  updateProxyClientHint();
+  const caNote = $("#proxyCaNote");
+  if (caNote) {
+    caNote.textContent = p.caReady
+      ? "CA ready. Trust it on the client for HTTPS capture."
+      : "HTTPS: start the proxy, download the CA certificate, then trust it on the client.";
+  }
+  const downloadBtn = $("#proxyDownloadCaBtn");
+  if (downloadBtn) downloadBtn.disabled = !p.caReady;
+  const resetBtn = $("#proxyResetCaBtn");
+  if (resetBtn) resetBtn.disabled = p.running;
+  updateProxyButtons();
+  renderProxyPending();
+  renderProxyCaptures();
+}
+
+function startProxyPolling() {
+  if (state.proxy.pollTimer) return;
+  state.proxy.pollTimer = setInterval(() => {
+    refreshProxyStatus({ notify: true });
+  }, PROXY_POLL_MS);
+}
+
+function stopProxyPolling() {
+  if (state.proxy.pollTimer) {
+    clearInterval(state.proxy.pollTimer);
+    state.proxy.pollTimer = null;
+  }
+}
+
+async function refreshProxyStatus({ notify = true } = {}) {
+  try {
+    const status = await api("/api/proxy/status");
+    applyProxyStatus(status, { notify });
+    if (proxyModalOpen()) renderProxy();
+    if (!status.running) stopProxyPolling();
+    else if (!state.proxy.pollTimer) startProxyPolling();
+  } catch (err) {
+    const status = $("#proxyStatus");
+    if (status && proxyModalOpen()) {
+      status.textContent = `Status check failed: ${err.message}`;
+      status.classList.remove("running");
+      status.classList.add("stopped");
+    }
+  }
+}
+
+function openProxyWindow() {
+  const url = new URL(window.location.href);
+  url.searchParams.set("proxy", "1");
+  const tab = window.open(url.toString(), "_blank");
+  if (!tab) {
+    toast("The browser blocked the new tab. Allow pop-ups for this site.", true);
+    return;
+  }
+  closeModal("proxyModal");
+}
+
+async function openProxy() {
+  showModal("proxyModal");
+  state.proxy.open = true;
+  state.proxy.pendingKey = "";
+  state.proxy.pendingDraft = null;
+  state.proxy.editorKey = "";
+  state.proxy.detailId = null;
+  state.proxy.detail = null;
+  try {
+    const status = await api("/api/proxy/status");
+    applyProxyStatus(status, { notify: false });
+    if (status.running) {
+      applyProxyConfig(status.config || {});
+    } else {
+      const saved = loadProxyConfig();
+      applyProxyConfig(saved || status.config || {});
+    }
+    state.proxy.knownPending = new Set(state.proxy.pending.map(proxyPendingKey));
+    ensureProxyCollectionName();
+    renderProxy();
+    if (status.running) startProxyPolling();
+    else stopProxyPolling();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function toggleProxy() {
+  const p = state.proxy;
+  if (p.running) {
+    try {
+      const status = await api("/api/proxy/stop", { method: "POST" });
+      applyProxyStatus(status, { notify: false });
+      stopProxyPolling();
+      renderProxy();
+      toast("Proxy stopped. Select calls and save them.");
+    } catch (err) {
+      toast(err.message, true);
+    }
+    return;
+  }
+  const config = proxyFormConfig();
+  saveProxyConfigFromInputs();
+  if (p.captures.length && !window.confirm("Start a new capture session? Captured calls from the last session will be cleared.")) return;
+  try {
+    const status = await api("/api/proxy/start", { method: "POST", body: JSON.stringify(config) });
+    applyProxyStatus(status, { notify: false });
+    applyProxyConfig(status.config || config);
+    p.selected.clear();
+    p.detailId = null;
+    p.detail = null;
+    p.pendingKey = "";
+    p.pendingDraft = null;
+    p.editorKey = "";
+    p.knownPending = new Set(p.pending.map(proxyPendingKey));
+    ensureProxyCollectionName();
+    renderProxy();
+    startProxyPolling();
+    toast(`Proxy started on ${status.host}:${status.port}`);
+  } catch (err) {
+    toast(err.message, true);
+    renderProxy();
+  }
+}
+
+async function syncProxyConfig() {
+  saveProxyConfigFromInputs();
+  updateProxyClientHint();
+  if (!state.proxy.running) return;
+  const config = proxyFormConfig();
+  try {
+    const status = await api("/api/proxy/config", {
+      method: "POST",
+      body: JSON.stringify({
+        mockEnabled: config.mockEnabled,
+        mockTarget: config.mockTarget,
+        breakRequest: config.breakRequest,
+        breakResponse: config.breakResponse,
+      }),
+    });
+    applyProxyStatus(status, { notify: false });
+    if (status.config && document.activeElement !== $("#proxyMockTarget")) {
+      $("#proxyMockTarget").value = status.config.mockTarget || "";
+    }
+    renderProxy();
+  } catch (err) {
+    toast(err.message, true);
+    await refreshProxyStatus({ notify: false });
+  }
+}
+
+function toggleProxySelectAll() {
+  const p = state.proxy;
+  const all = p.captures.length > 0 && p.captures.every((item) => p.selected.has(item.id));
+  p.selected = all ? new Set() : new Set(p.captures.map((item) => item.id));
+  updateProxyButtons();
+  renderProxyCaptures();
+}
+
+async function clearProxyCaptures() {
+  if (!state.proxy.captures.length) return;
+  if (!window.confirm("Clear all captured calls?")) return;
+  try {
+    const status = await api("/api/proxy/captures/clear", { method: "POST" });
+    state.proxy.selected.clear();
+    state.proxy.detailId = null;
+    state.proxy.detail = null;
+    applyProxyStatus(status, { notify: false });
+    renderProxy();
+    toast("Captured calls cleared");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function downloadProxyCa() {
+  if (!state.proxy.caReady) {
+    toast("Start the proxy first to create the CA certificate.", true);
+    return;
+  }
+  try {
+    const res = await fetch("/api/proxy/ca");
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Could not download the CA certificate");
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "mitmproxy-ca-cert.pem";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function resetProxyCa() {
+  if (!window.confirm("Reset the CA certificate? Clients must trust the new CA after the next Start.")) return;
+  try {
+    const status = await api("/api/proxy/ca/reset", { method: "POST" });
+    applyProxyStatus(status, { notify: false });
+    renderProxy();
+    toast("CA certificate reset. Start the proxy to create a new one.");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function saveProxyCollection() {
+  const p = state.proxy;
+  if (p.running) {
+    toast("Stop the proxy before saving", true);
+    return;
+  }
+  const name = ($("#proxyCollectionName")?.value || "").trim();
+  if (!name) {
+    toast("Enter a collection name", true);
+    return;
+  }
+  if (!p.selected.size) {
+    toast("Select at least one captured call", true);
+    return;
+  }
+  p.saving = true;
+  updateProxyButtons();
+  try {
+    const result = await api("/api/proxy/save-collection", {
+      method: "POST",
+      body: JSON.stringify({ name, captureIds: [...p.selected] }),
+    });
+    p.saving = false;
+    p.selected.clear();
+    const input = $("#proxyCollectionName");
+    if (input) input.value = "";
+    if (isProxyStandalone()) {
+      renderProxy();
+      toast(`Saved ${result.requestCount} request${result.requestCount === 1 ? "" : "s"} to "${result.name}"`);
+      return;
+    }
+    await loadCollections();
+    await selectCollection(result.id);
+    hideModal("proxyModal");
+    p.open = false;
+    stopProxyPolling();
+    toast(`Saved ${result.requestCount} request${result.requestCount === 1 ? "" : "s"} to "${result.name}"`);
+  } catch (err) {
+    p.saving = false;
+    updateProxyButtons();
+    toast(err.message, true);
+  }
+}
+
+function wireProxy() {
+  $("#proxyBtn")?.addEventListener("click", openProxy);
+  $("#proxyNewWindowBtn")?.addEventListener("click", openProxyWindow);
+  $("#proxyToggleBtn")?.addEventListener("click", toggleProxy);
+  $("#proxySelectAllBtn")?.addEventListener("click", toggleProxySelectAll);
+  $("#proxyClearBtn")?.addEventListener("click", clearProxyCaptures);
+  $("#proxySaveBtn")?.addEventListener("click", saveProxyCollection);
+  $("#proxyDownloadCaBtn")?.addEventListener("click", downloadProxyCa);
+  $("#proxyResetCaBtn")?.addEventListener("click", resetProxyCa);
+  $("#proxyHost")?.addEventListener("input", () => { updateProxyClientHint(); saveProxyConfigFromInputs(); });
+  $("#proxyPort")?.addEventListener("input", () => { updateProxyClientHint(); saveProxyConfigFromInputs(); });
+  $("#proxyMockTarget")?.addEventListener("input", () => { saveProxyConfigFromInputs(); });
+  $("#proxyMockTarget")?.addEventListener("change", syncProxyConfig);
+  $("#proxyMockEnabled")?.addEventListener("change", syncProxyConfig);
+  $("#proxyBreakRequest")?.addEventListener("change", syncProxyConfig);
+  $("#proxyBreakResponse")?.addEventListener("change", syncProxyConfig);
+}
+
+/* ------------------------------------------------------------------ */
 /* Wiring                                                             */
 /* ------------------------------------------------------------------ */
 function wireTabs() {
@@ -7682,6 +8534,7 @@ function applyResponseSide(side) {
     btn.title = title;
     btn.setAttribute("aria-label", title);
   }
+  updateWorkspaceResizer();
 }
 
 function wireResponseSide() {
@@ -7695,6 +8548,126 @@ function wireResponseSide() {
     applyResponseSide(next);
     try { localStorage.setItem("mp-response-side", next); } catch { /* storage unavailable */ }
   });
+}
+
+/* Drag handle between the request and response panes. */
+const WORKSPACE_HANDLE_PX = 8;
+const WORKSPACE_MIN_PANE_PX = 150;
+const WORKSPACE_SPLIT_MIN = 20;
+const WORKSPACE_SPLIT_MAX = 80;
+const WORKSPACE_SPLIT_DEFAULTS = { bottom: 45, right: 55 };
+const WORKSPACE_SPLIT_KEYS = { bottom: "mp-request-height", right: "mp-request-width" };
+
+function workspaceEffectiveSplit() {
+  return currentResponseSide() === "right" && window.innerWidth > 860 ? "right" : "bottom";
+}
+
+function clampWorkspaceSplit(value, mode) {
+  const fallback = WORKSPACE_SPLIT_DEFAULTS[mode] || 45;
+  if (value === null || value === undefined || value === "") return fallback;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(WORKSPACE_SPLIT_MIN, Math.min(WORKSPACE_SPLIT_MAX, Math.round(num * 10) / 10));
+}
+
+function readWorkspaceSplit(mode) {
+  try {
+    return clampWorkspaceSplit(localStorage.getItem(WORKSPACE_SPLIT_KEYS[mode]), mode);
+  } catch { /* storage unavailable */
+    return WORKSPACE_SPLIT_DEFAULTS[mode];
+  }
+}
+
+function applyWorkspaceSplit(mode, value) {
+  const workspace = $(".workspace");
+  const clamped = clampWorkspaceSplit(value, mode);
+  if (workspace) workspace.style.setProperty(mode === "right" ? "--request-width" : "--request-height", `${clamped}%`);
+  updateWorkspaceResizer();
+  return clamped;
+}
+
+function updateWorkspaceResizer() {
+  const workspace = $(".workspace");
+  const resizer = $("#workspaceResizer");
+  if (!workspace || !resizer) return;
+  const mode = workspaceEffectiveSplit();
+  const variable = mode === "right" ? "--request-width" : "--request-height";
+  const value = parseFloat(workspace.style.getPropertyValue(variable)) || WORKSPACE_SPLIT_DEFAULTS[mode];
+  resizer.setAttribute("aria-orientation", mode === "right" ? "vertical" : "horizontal");
+  resizer.setAttribute("aria-valuemin", String(WORKSPACE_SPLIT_MIN));
+  resizer.setAttribute("aria-valuemax", String(WORKSPACE_SPLIT_MAX));
+  resizer.setAttribute("aria-valuenow", String(value));
+  resizer.title = "Drag to resize the request and response panes. Double-click to reset.";
+}
+
+function wireWorkspaceResize() {
+  const workspace = $(".workspace");
+  const resizer = $("#workspaceResizer");
+  if (!workspace || !resizer) return;
+  applyWorkspaceSplit("bottom", readWorkspaceSplit("bottom"));
+  applyWorkspaceSplit("right", readWorkspaceSplit("right"));
+
+  const save = (mode, value) => {
+    try { localStorage.setItem(WORKSPACE_SPLIT_KEYS[mode], String(value)); } catch { /* storage unavailable */ }
+  };
+  let dragging = false;
+  let dragMode = "bottom";
+  const start = (event) => {
+    if (event.button && event.button !== 0) return;
+    dragMode = workspaceEffectiveSplit();
+    dragging = true;
+    event.preventDefault();
+    resizer.classList.add("dragging");
+    document.body.classList.add("workspace-resizing");
+    document.body.style.cursor = dragMode === "right" ? "col-resize" : "row-resize";
+    try { resizer.setPointerCapture(event.pointerId); } catch { /* pointer capture unavailable */ }
+  };
+  const move = (event) => {
+    if (!dragging) return;
+    const rect = workspace.getBoundingClientRect();
+    const isWidth = dragMode === "right";
+    const total = isWidth ? rect.width : rect.height;
+    if (total <= 0) return;
+    const min = Math.min(WORKSPACE_MIN_PANE_PX, total * 0.25);
+    const max = Math.max(min, total - WORKSPACE_HANDLE_PX - min);
+    const pointer = (isWidth ? event.clientX - rect.left : event.clientY - rect.top) - WORKSPACE_HANDLE_PX / 2;
+    const sizePx = Math.max(min, Math.min(max, pointer));
+    const percent = applyWorkspaceSplit(dragMode, (sizePx / total) * 100);
+    save(dragMode, percent);
+  };
+  const end = () => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove("dragging");
+    document.body.classList.remove("workspace-resizing");
+    document.body.style.cursor = "";
+  };
+  resizer.addEventListener("pointerdown", start);
+  document.addEventListener("pointermove", move);
+  document.addEventListener("pointerup", end);
+  document.addEventListener("pointercancel", end);
+  window.addEventListener("blur", end);
+  resizer.addEventListener("dblclick", () => {
+    const mode = workspaceEffectiveSplit();
+    const value = applyWorkspaceSplit(mode, WORKSPACE_SPLIT_DEFAULTS[mode]);
+    save(mode, value);
+  });
+  resizer.addEventListener("keydown", (event) => {
+    const mode = workspaceEffectiveSplit();
+    const isWidth = mode === "right";
+    let delta = 0;
+    if (isWidth && event.key === "ArrowLeft") delta = -2;
+    else if (isWidth && event.key === "ArrowRight") delta = 2;
+    else if (!isWidth && event.key === "ArrowUp") delta = -2;
+    else if (!isWidth && event.key === "ArrowDown") delta = 2;
+    if (!delta) return;
+    event.preventDefault();
+    const variable = isWidth ? "--request-width" : "--request-height";
+    const current = parseFloat(workspace.style.getPropertyValue(variable)) || WORKSPACE_SPLIT_DEFAULTS[mode];
+    const value = applyWorkspaceSplit(mode, current + delta);
+    save(mode, value);
+  });
+  window.addEventListener("resize", updateWorkspaceResizer);
 }
 
 function wireTheme() {
@@ -7914,7 +8887,9 @@ function init() {
   wireTheme();
   wireResponseSide();
   wireSidebarResize();
+  wireWorkspaceResize();
   wireShortcuts();
+  wireProxy();
   setSaveStatus("");
   window.addEventListener("pagehide", flushPendingSave);
   window.addEventListener("beforeunload", flushPendingSave);
@@ -8087,6 +9062,11 @@ function init() {
       if (event.target === modal) closeModal(modal.id);
     });
   });
+
+  if (isProxyStandalone()) {
+    openProxy();
+    return;
+  }
 
   loadCollections()
     .then(() => loadEnvironments())

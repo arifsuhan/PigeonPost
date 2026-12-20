@@ -19,7 +19,9 @@ from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
 
 import requests
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
+
+from proxy_capture import ProxyError, build_collection, proxy_manager
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 20 * 1024 * 1024
@@ -1947,6 +1949,121 @@ def execute():
             "size": len(response.content),
         }
     )
+
+
+# --------------------------------------------------------------------------- #
+# Proxy capture
+# --------------------------------------------------------------------------- #
+def _proxy_error(exc: ProxyError):
+    return jsonify({"error": exc.message}), exc.status
+
+
+@app.get("/api/proxy/status")
+def proxy_status():
+    return jsonify(proxy_manager.status())
+
+
+@app.post("/api/proxy/start")
+def proxy_start():
+    payload = request.get_json(silent=True) or {}
+    try:
+        return jsonify(proxy_manager.start(payload))
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.post("/api/proxy/stop")
+def proxy_stop():
+    try:
+        return jsonify(proxy_manager.stop())
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.post("/api/proxy/config")
+def proxy_config():
+    payload = request.get_json(silent=True) or {}
+    try:
+        return jsonify(proxy_manager.update_config(payload))
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.post("/api/proxy/captures/clear")
+def proxy_clear_captures():
+    try:
+        return jsonify(proxy_manager.clear_captures())
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.get("/api/proxy/captures/<capture_id>")
+def proxy_capture(capture_id: str):
+    try:
+        return jsonify(proxy_manager.get_capture(capture_id))
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.get("/api/proxy/breakpoints")
+def proxy_breakpoints():
+    return jsonify({"pending": proxy_manager.pending()})
+
+
+@app.post("/api/proxy/breakpoints/<capture_id>/continue")
+def proxy_breakpoint_continue(capture_id: str):
+    payload = request.get_json(silent=True) or {}
+    try:
+        return jsonify(proxy_manager.continue_breakpoint(capture_id, payload))
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.post("/api/proxy/breakpoints/<capture_id>/abort")
+def proxy_breakpoint_abort(capture_id: str):
+    try:
+        return jsonify(proxy_manager.abort_breakpoint(capture_id))
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.get("/api/proxy/ca")
+def proxy_ca():
+    path = proxy_manager.ca_file()
+    if not path.exists():
+        return jsonify({"error": "Start the proxy first to create the CA certificate."}), 404
+    return send_file(
+        path,
+        mimetype="application/x-pem-file",
+        as_attachment=True,
+        download_name="mitmproxy-ca-cert.pem",
+    )
+
+
+@app.post("/api/proxy/ca/reset")
+def proxy_ca_reset():
+    try:
+        return jsonify(proxy_manager.reset_ca())
+    except ProxyError as exc:
+        return _proxy_error(exc)
+
+
+@app.post("/api/proxy/save-collection")
+def proxy_save_collection():
+    payload = request.get_json(silent=True) or {}
+    try:
+        captures = proxy_manager.selected_captures(payload.get("captureIds"))
+        collection = build_collection(payload.get("name"), captures)
+    except ProxyError as exc:
+        return _proxy_error(exc)
+    name = collection["info"]["name"]
+    entries = load_collections()
+    if any(item.get("name") == name for item in entries):
+        return jsonify({"error": f'A collection named "{name}" already exists. Pick another name.'}), 409
+    entry = {"id": uuid.uuid4().hex[:10], "name": name, "collection": collection}
+    entries.append(entry)
+    save_collections(entries)
+    return jsonify({"id": entry["id"], "name": name, "requestCount": count_requests(collection)}), 201
 
 
 if __name__ == "__main__":

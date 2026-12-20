@@ -8,10 +8,10 @@ How to set up and run **Mini Postman** — the Flask + HTML/CSS/JS API testing a
 
 | Requirement | Version | Check |
 |---|---|---|
-| Python | 3.9+ | `python3 --version` |
+| Python | 3.12+ (needed by mitmproxy 12) | `python3 --version` |
 | pip | bundled with Python | `python3 -m pip --version` |
 
-No Node.js, database, or external services are required. The browser does the test execution; Flask only proxies HTTP requests and stores JSON files.
+No Node.js, database, or external services are required. The browser does the test execution; Flask sends requests, runs the embedded mitmproxy capture proxy, and stores JSON files.
 
 ---
 
@@ -54,6 +54,7 @@ This installs:
 
 - **Flask** — web server and routes
 - **requests** — server-side HTTP client used to execute your API calls
+- **mitmproxy** — embedded proxy engine for **More → Proxy** (capture, breakpoints, mock redirect)
 
 ## 4. Start the app
 
@@ -128,6 +129,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | See save status | The small label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed** |
 | Use keyboard shortcuts | **Ctrl+Enter** sends the open request, **Ctrl+S** saves it, **Ctrl+K** focuses the URL, **Ctrl+B** hides or shows the sidebar, **Alt+]** / **Alt+[** switch tabs, and **Esc** closes the open window. **More → Keyboard shortcuts** shows this list. On macOS, use Cmd instead of Ctrl |
 | Move the response pane | **Right** / **Bottom** button in the response header — puts the response beside the request or below it. The choice is remembered in `localStorage` (`mp-response-side`). Below 860px wide the response always stays below |
+| Resize the request and response panes | Drag the divider between the request and response panes. Double-click it to reset. With the divider focused, use the arrow keys in 2% steps. The size is remembered for the bottom layout (`mp-request-height`) and the right layout (`mp-request-width`) |
 | Change method / URL | Top request bar |
 | Edit headers | **Headers** tab |
 | Edit query parameters | **Params** tab — tick a row to send it, or untick it to keep the row saved. The rows stay in sync with the URL query string. `{{variables}}` work in keys and values |
@@ -158,6 +160,11 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Open the last report | **Export report** in the top bar — it turns on after a **Send**, a run, or when saved runs exist (after a page reload). It opens the report window for the last run, or for the last sent request when no run has happened. With no live result, it shows the newest saved run |
 | Browse saved runs | Each finished collection run is saved to `data/reports.json` (newest 10 kept). The **Saved runs** column in the report window lists **Latest** and the saved runs, newest first. Click a run to show it |
 | Open request history | **More** menu in the top bar → **History** — requests sent by **Send** and **Run collection**, newest first (last 50 kept). Click a row to open the original request. If the original is gone, the request is copied into the active collection with its method, URL, headers, body type and body fields kept. **Clear history** removes all rows |
+| Capture API calls with a proxy | **More → Proxy** — set **Listen IP** and **PORT** (default `0.0.0.0:8080`), then **Start** and point the client at that address as its HTTP and HTTPS proxy. Calls show in the capture table; click a row for headers and bodies. Press **New window** beside **Close** to open the Proxy panel full screen in a new tab of the same browser, with no other app screens. The Proxy window in the old tab closes when the new tab opens. **Close** closes the tab |
+| Trust the proxy CA for HTTPS | With the proxy started, press **Download CA** in the proxy window and trust the file on the client. **Reset CA** removes the CA and host certificates while the proxy is stopped |
+| Pause and edit calls | Tick **Pause request** and/or **Pause response** in **More → Proxy**. Edit the waiting call, then press **Continue** or **Abort**. A waiting call continues unchanged after 5 minutes |
+| Redirect traffic to a mock | Tick **Redirect to mock** and set the `host:port` target. Path, query, `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` are set for you |
+| Save captured calls | Stop the proxy, tick calls (or **Select all**), name a new collection and press **Save selected**. Each call becomes a request with its response as an example |
 | Copy ready-to-run code | **Code** tab — pick **cURL**, **JavaScript (fetch)** or **Python (requests)**, then **Copy**. The snippet uses the active environment, request options, auth, headers and body |
 | See line numbers | **Headers**, **Body**, **Tests**, **Pre-request** and **cURL** each show a line index on the left. Long lines scroll sideways, so the numbers stay in line with the code |
 | Rename a collection | ✎ next to the selected collection name in the sidebar |
@@ -175,6 +182,19 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Manage variables | **Environment** dropdown + **Edit**. Tick **Secret** on a row to show its value as a password field and replace it with `[secret]` in the runner report, saved reports, exports and history. Exported secret values are empty with type `secret` |
 
 Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Cookies go to `data/cookies.json`, with one jar per environment and one for **Global**. OAuth 2 tokens go to `data/tokens.json`, with one scope per environment and one for **Global**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme. The sidebar width and open state are stored in `localStorage` (`mp-sidebar-width`, `mp-sidebar-collapsed`).
+
+### Proxy capture
+
+Open **More → Proxy** in the top bar. Press **New window** beside **Close** to open the Proxy panel in a new tab of the same browser. That tab shows only the Proxy panel, full screen, and the Proxy window in the old tab closes. The default listen address is `0.0.0.0:8080`; change **Listen IP** and **PORT** as needed. The proxy has no login, so use `127.0.0.1` for local capture and open `0.0.0.0` only on a trusted network.
+
+1. Press **Start**, then set the client's HTTP and HTTPS proxy to `http://<listen-ip>:<port>` (for example `curl -x http://127.0.0.1:8080 http://example.com`).
+2. For HTTPS, press **Download CA** and make the client trust `mitmproxy-ca-cert.pem`. The CA and host certificates live in `data/mitmproxy/`. System trust stores are not changed. Use **Reset CA** while stopped to replace them.
+3. Every call appears in **Captured calls**. Click a row to view the request and response. The store is in memory only, keeps up to 1000 calls, cuts bodies over 2 MB, and skips binary or cut bodies for edit and save. **Stop** keeps the captures; **Start** clears them after a confirm.
+4. To change traffic, tick **Pause request** / **Pause response**. Open a waiting call, edit it and press **Continue**, or press **Abort** to return `502`. A call still waiting after 5 minutes continues unchanged and is marked **TIMED OUT**.
+5. To redirect calls, tick **Redirect to mock** and enter `host:port`. Path and query are kept, `Host` points at the mock, and `X-Forwarded-Host` / `X-Forwarded-Proto` keep the original host and scheme.
+6. Stop the proxy, tick the calls to keep (or **Select all**), enter a new collection name and press **Save selected**. Each call is saved as a request (with its completed response as an example) in a new collection. `Host` and connection headers are dropped; `Authorization` and `Cookie` are kept. An existing collection name is rejected.
+
+The proxy runs inside the Flask process with mitmproxy. Only one proxy session can run at a time, and settings are remembered in `localStorage` (`mp-proxy-config`).
 
 ### Test data modes
 
@@ -200,13 +220,14 @@ node --test tests/history_copy.test.mjs tests/code_snippets.test.mjs tests/featu
 .venv/bin/python -m unittest discover -s tests -p "test_*.py"
 ```
 
-The history test checks that raw, x-www-form-urlencoded, form-data and binary bodies stay intact when a history entry is copied after the original collection or request is gone. The snippet test checks the cURL, JavaScript and Python code, request options and body types. The features test checks drag-and-drop moves, collection variables, saved examples and matrix checks. The runner scope test checks that a run uses its picked collection, environment and cookie jar. The cURL test checks cURL flags, bulk command splitting, the cURL `.sh` export and the import/export round trip for raw, form-data and urlencoded requests. The OAuth Node test checks token headers, caching, refresh, masking, export scrubbing and the code snippet placeholder. The Python OAuth test checks the token routes with a fake token endpoint: token fetch, refresh on expiry, password grant, PKCE callback replay and scope separation. The Python OpenAPI test checks OpenAPI 3 and Swagger 2 conversion: server variables, `$ref` values, examples, parameters, body types, security schemes, operation-level auth off, relative server URLs and the import route. The Node tests need no extra packages; the Python tests use the app's virtual environment.
+The history test checks that raw, x-www-form-urlencoded, form-data and binary bodies stay intact when a history entry is copied after the original collection or request is gone. The snippet test checks the cURL, JavaScript and Python code, request options and body types. The features test checks drag-and-drop moves, collection variables, saved examples and matrix checks. The runner scope test checks that a run uses its picked collection, environment and cookie jar. The cURL test checks cURL flags, bulk command splitting, the cURL `.sh` export and the import/export round trip for raw, form-data and urlencoded requests. The OAuth Node test checks token headers, caching, refresh, masking, export scrubbing and the code snippet placeholder. The Python OAuth test checks the token routes with a fake token endpoint: token fetch, refresh on expiry, password grant, PKCE callback replay and scope separation. The Python OpenAPI test checks OpenAPI 3 and Swagger 2 conversion: server variables, `$ref` values, examples, parameters, body types, security schemes, operation-level auth off, relative server URLs and the import route. The Python proxy test uses local upstream, mock and HTTPS servers and a temporary data folder to check start/stop, config checks, CA download/reset, HTTP and HTTPS capture, request and response breakpoint edits, abort, breakpoint timeout, mock redirect, and saving selected calls (including duplicate names and missing ids). The Node tests need no extra packages; the Python tests use the app's virtual environment.
 
 ## Project Layout
 
 ```
 .
-├── app.py                 # Flask routes: import, execute proxy, environments, cookies, OAuth 2 tokens, test data, history, reports
+├── app.py                 # Flask routes: import, execute, environments, cookies, OAuth 2 tokens, test data, history, reports, proxy control
+├── proxy_capture.py       # Embedded mitmproxy engine: captures, breakpoints, mock redirect, CA, save to collection
 ├── requirements.txt
 ├── features.md            # Product/spec notes
 ├── templates/
@@ -222,7 +243,8 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 │   ├── oauth.test.mjs          # OAuth 2 headers, token cache, masking and export scrubbing
 │   ├── curl_io.test.mjs        # cURL parser, bulk split, .sh export and round trip
 │   ├── test_oauth.py           # OAuth 2 token routes (fake token endpoint)
-│   └── test_openapi.py         # OpenAPI 3 / Swagger 2 import conversion
+│   ├── test_openapi.py         # OpenAPI 3 / Swagger 2 import conversion
+│   └── test_proxy.py           # Proxy routes: capture, breakpoints, mock redirect, HTTPS, save collection
 ├── samples/
 │   ├── demo.postman_collection.json
 │   └── demo.postman_environment.json
@@ -232,8 +254,9 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
     ├── testdata.json       # Saved datasets + matrices
     ├── history.json        # Recent sent requests
     ├── reports.json        # Saved run reports
-    ├── cookies.json        # Cookie jar per environment and Global
-    └── tokens.json         # OAuth 2 tokens per environment and Global
+        ├── cookies.json         # Cookie jar per environment and Global
+    ├── tokens.json          # OAuth 2 tokens per environment and Global
+    └── mitmproxy/           # Proxy CA certificate and HTTPS host certificates
 ```
 
 ## Backend API (for reference)
@@ -271,6 +294,18 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 | `POST` | `/api/reports` | Save a run `{ at, collectionId, collectionName, results }`; keeps the last 10 |
 | `GET` | `/api/reports/<id>` | One saved run with full results |
 | `POST` | `/api/execute` | Proxy `{ method, url, headers, body, bodyMode, formData, file, timeoutMs, followRedirects, verifySsl }` |
+| `GET` | `/api/proxy/status` | Proxy running state, config, captures summary, pending breakpoints and CA state |
+| `POST` | `/api/proxy/start` | Start the proxy `{ host?, port?, mockEnabled?, mockTarget?, breakRequest?, breakResponse? }` |
+| `POST` | `/api/proxy/stop` | Stop the proxy and keep captures |
+| `POST` | `/api/proxy/config` | Update `mockEnabled`, `mockTarget`, `breakRequest`, `breakResponse` (listen host/port only while stopped) |
+| `POST` | `/api/proxy/captures/clear` | Remove all captured calls |
+| `GET` | `/api/proxy/captures/<id>` | One capture with request, response and flags |
+| `GET` | `/api/proxy/breakpoints` | List calls waiting at a breakpoint |
+| `POST` | `/api/proxy/breakpoints/<id>/continue` | Continue a waiting call with edited request or response fields |
+| `POST` | `/api/proxy/breakpoints/<id>/abort` | Abort a waiting call with a `502` response |
+| `GET` | `/api/proxy/ca` | Download the proxy CA certificate (`mitmproxy-ca-cert.pem`) |
+| `POST` | `/api/proxy/ca/reset` | Remove the CA and host certificates while stopped |
+| `POST` | `/api/proxy/save-collection` | Save selected calls `{ name, captureIds }` into a new collection |
 
 ---
 
@@ -283,6 +318,8 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 | Request timeout | **Settings** tab → **Timeout (ms)**; `app.py` → `requests.request(timeout=...)` | 30000 ms read, connect up to 10 s |
 | Upload size | `app.config["MAX_CONTENT_LENGTH"]` | 20 MB |
 | Data directory | `app.py` → `DATA_DIR` | `./data` |
+| Proxy listen address | **More → Proxy** → **Listen IP** / **PORT**; `proxy_capture.py` defaults | `0.0.0.0:8080` |
+| Proxy CA directory | `proxy_capture.py` → `DEFAULT_CONFDIR` | `./data/mitmproxy` |
 
 To change the port:
 
@@ -312,6 +349,12 @@ The imported collection has no `test` event, or the script wasn't saved. Add `pm
 **Imported collection is missing requests**
 For Postman files, only Collection **v2.0/v2.1** format is supported. Re-export from Postman choosing v2.1. For API specs, use OpenAPI 3.x or Swagger 2.0 JSON/YAML.
 
+**Proxy won't start or the port is busy**
+Pick another port in **More → Proxy**, or stop the other program that uses the port. A busy port shows an error without changing the running state.
+
+**HTTPS capture fails or shows a certificate warning**
+Trust the downloaded CA file on the client, then try again. After **Reset CA**, remove the old CA from the client and trust the new download.
+
 **Changes don't persist**
 Writes go to `data/`. Verify the directory is writable and not excluded by your filesystem.
 
@@ -328,4 +371,4 @@ Stop the server, then:
 rm -rf data
 ```
 
-This deletes all imported collections, environments, test datasets and matrices, request history, saved run reports, cookies and OAuth 2 tokens. Restart the app for a clean workspace.
+This deletes all imported collections, environments, test datasets and matrices, request history, saved run reports, cookies, OAuth 2 tokens and the proxy CA files in `data/mitmproxy/`. Restart the app for a clean workspace.

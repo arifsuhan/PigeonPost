@@ -201,7 +201,7 @@ Open **More → History**.
 - **Keyboard shortcuts:** **Ctrl+Enter** sends the open request, **Ctrl+S** saves it, **Ctrl+K** focuses the URL, **Ctrl+B** shows or hides the sidebar, and **Alt+]** / **Alt+[** switch open tabs. **Esc** closes the open window (it does not close a running collection run). On macOS, use Cmd instead of Ctrl. **More → Keyboard shortcuts** lists them. Shortcuts are off while a window is open, except Esc. The browser save dialog does not open.
 - **Save status:** a small label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed**.
 - **Theme:** **Light** / **Dark** button in the top bar. The choice is stored in `localStorage` (`mp-theme`). On first visit the app follows the OS colour scheme.
-- **Layout:** top bar, left sidebar with the collection tree, request pane above the response pane. Drag the sidebar edge to resize it (180 to 520 px) or use **☰** / **Ctrl+B** to hide it. Several areas stack in one column below 860 px wide. Sidebar width (`mp-sidebar-width`) and open state (`mp-sidebar-collapsed`) are stored in `localStorage`.
+- **Layout:** top bar, left sidebar with the collection tree, request pane above the response pane. Drag the sidebar edge to resize it (180 to 520 px) or use **☰** / **Ctrl+B** to hide it. Drag the divider between the request and response panes to resize them (20% to 80% for the request pane). Double-click the divider to reset it. With the divider focused, use the arrow keys to move it by 2% steps. The size saves for the bottom layout (`mp-request-height`) and the right layout (`mp-request-width`). Several areas stack in one column below 860 px wide. Sidebar width (`mp-sidebar-width`) and open state (`mp-sidebar-collapsed`) are stored in `localStorage`.
 - **Toast messages** show short status messages and errors.
 - **Saved files:**
 
@@ -214,8 +214,21 @@ Open **More → History**.
 | `data/reports.json` | Saved run reports (last 10) |
 | `data/cookies.json` | Cookie jar for each environment and for **Global** |
 | `data/tokens.json` | OAuth 2 tokens for each environment and for **Global** |
+| `data/mitmproxy/` | Proxy CA certificate and HTTPS host certificates |
 
 The `data/` folder is created on the first write and is ignored by git. Each file is saved with a temp-file write and a rename, and the last good copy stays as `<name>.json.bak`. If a file is broken, the app reads the backup copy.
+
+## 11. Proxy
+
+Open **More → Proxy** to capture API calls through a local proxy, edit calls at breakpoints, send calls to a mock endpoint, and save captured calls into a new collection. Press **New window** beside **Close** to open the Proxy panel in a new tab of the same browser. The new tab shows only the Proxy panel, full screen, with no other app screens. It polls the same proxy session. When the new tab opens, the Proxy window in the old tab closes. **Close** or **Esc** closes the tab; the **New window** button is hidden there because the tab already shows the full Proxy panel.
+
+- **Listen address:** set **Listen IP** and **PORT** (default `0.0.0.0:8080`), then press **Start**. The proxy has no login. Use `127.0.0.1` to capture only this computer, or `0.0.0.0` to accept clients on the network. A busy port or a bad address shows an error. **Stop** releases the port. You can change the listen address only while the proxy is stopped.
+- **Capture:** point a client at `http://<listen-ip>:<port>` as its HTTP and HTTPS proxy. Every request shows in the **Captured calls** table with method, URL, status and time. Click a row to see request headers and body, response headers and body, and flags such as **REQ EDITED**, **RES EDITED**, **MOCK**, **ABORTED** or **TIMED OUT**. Calls show in arrival order. Captures stay in memory only: the list keeps the last 1000 calls, and a body over 2 MB is cut. Binary or cut bodies are marked and cannot be edited or saved. **Clear** removes all captures. **Stop** keeps captures so you can save them; **Start** clears old captures after you confirm.
+- **HTTPS:** **Start** creates a CA certificate. Press **Download CA** and trust that certificate on the client, or its HTTPS requests fail with a certificate warning. **Reset CA** removes the CA and its host certificates while the proxy is stopped; clients must then trust the new CA. System trust stores are not changed.
+- **Breakpoints:** tick **Pause request**, **Pause response** or both. Each matching call waits in **Waiting breakpoints**. For a request, edit the method, URL, headers and body; for a response, edit the status code, headers and body. Press **Continue** to apply the edits and send the call on. Press **Abort** to stop the call; the client gets a `502` response and the capture is marked **ABORTED**. A request abort skips the response breakpoint. A waiting call continues unchanged after 5 minutes and is marked **TIMED OUT**. Header edits are written as `Name: value` lines, one per line.
+- **Mock redirect:** tick **Redirect to mock** and enter a target as `host:port` or `http://host:port` (the field shows `127.0.0.1:9000` as a hint; `http://` is added when no scheme is given). While it is on, every call goes to that target. The path and query stay the same. `Host` is set to the mock target, and `X-Forwarded-Host` and `X-Forwarded-Proto` keep the original values. A target that points back to the proxy is rejected. The capture keeps the original URL and adds **MOCK**. Mock redirect runs after request breakpoint edits. For HTTPS mock targets, the proxy must trust the mock certificate.
+- **Save selected calls:** stop the proxy, tick the calls you want (or **Select all**), type a **New collection name**, then press **Save selected**. The app creates a new collection with one request per ticked call, using the request as edited before any mock redirect. `Host` and connection-only headers are dropped; `Authorization` and `Cookie` headers are kept. A text body is saved as raw and JSON gets the JSON language. Each completed response is saved as an example. An existing collection name returns an error. Binary or cut bodies are not saved.
+- **Settings:** the checkboxes, mock target and listen address are remembered in `localStorage` (`mp-proxy-config`). Breakpoint and mock switches can change while the proxy is running.
 
 ## Quick Checklist
 
@@ -230,3 +243,4 @@ The `data/` folder is created on the first write and is ignored by git. Each fil
 | History | Open **More → History** to reopen a request you sent before |
 | Reuse | Build a dataset in **Test data**, link it in **Test matrix** |
 | Share | **More → Export…** → export collections and environments |
+| Proxy | **More → Proxy** → set IP and port → **Start**; download and trust the CA for HTTPS; capture, edit at breakpoints or redirect to a mock; stop and save selected calls |

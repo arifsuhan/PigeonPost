@@ -11,6 +11,10 @@
       var saved = localStorage.getItem("mp-theme");
       var theme = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
       document.documentElement.dataset.theme = theme;
+      if (new URLSearchParams(window.location.search).get("proxy") === "1") {
+        document.documentElement.classList.add("proxy-standalone");
+        document.title = "Proxy – Mini Postman";
+      }
     })();
   </script>
 </head>
@@ -47,6 +51,7 @@
           <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
           <button id="historyBtn" class="menu-item" type="button">History</button>
           <button id="diffMoreBtn" class="menu-item" type="button">Check Diff</button>
+          <button id="proxyBtn" class="menu-item" type="button">Proxy</button>
           <button id="exportBtn" class="menu-item" type="button">Export…</button>
           <button id="shortcutsBtn" class="menu-item" type="button">Keyboard shortcuts</button>
         </div>
@@ -280,6 +285,8 @@
           </div>
         </div>
       </div>
+
+      <div id="workspaceResizer" class="workspace-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize request and response panes" aria-valuemin="20" aria-valuemax="80" aria-valuenow="45" tabindex="0" title="Drag to resize the request and response panes. Double-click to reset."></div>
 
       <div class="response-pane">
         <div class="response-head">
@@ -815,6 +822,79 @@
       <div class="modal-foot">
         <button id="clearHistoryBtn" class="btn ghost danger" type="button">Clear history</button>
         <button class="btn primary" type="button" data-close="historyModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Proxy -->
+  <div id="proxyModal" class="modal" hidden>
+    <div class="modal-card wider proxy-card">
+      <div class="modal-head">
+        <h3>Proxy</h3>
+        <button class="icon-btn" data-close="proxyModal">✕</button>
+      </div>
+
+      <div class="proxy-controls">
+        <label class="field">
+          <span class="field-label">Listen IP</span>
+          <input id="proxyHost" type="text" value="0.0.0.0" spellcheck="false" autocomplete="off" title="IP address the proxy listens on" />
+        </label>
+        <label class="field">
+          <span class="field-label">Port</span>
+          <input id="proxyPort" type="number" min="1" max="65535" step="1" value="8080" title="Port the proxy listens on" />
+        </label>
+        <button id="proxyToggleBtn" class="btn primary" type="button">Start</button>
+        <span id="proxyStatus" class="proxy-status stopped">Stopped</span>
+      </div>
+      <p class="hint proxy-hint">Point the client at <code id="proxyClientHint">http://127.0.0.1:8080</code>. The default <code>0.0.0.0</code> listens on all network interfaces and has no login. Use <code>127.0.0.1</code> for local-only capture.</p>
+
+      <div class="proxy-options">
+        <label class="setting-check"><input id="proxyBreakRequest" type="checkbox" /><span>Pause request</span></label>
+        <label class="setting-check"><input id="proxyBreakResponse" type="checkbox" /><span>Pause response</span></label>
+        <label class="setting-check"><input id="proxyMockEnabled" type="checkbox" /><span>Redirect to mock</span></label>
+        <label class="field proxy-mock-field">
+          <span class="field-label">Mock endpoint (host:port)</span>
+          <input id="proxyMockTarget" type="text" placeholder="127.0.0.1:9000" spellcheck="false" autocomplete="off" />
+        </label>
+      </div>
+
+      <div class="proxy-ca-row">
+        <span id="proxyCaNote" class="meta">HTTPS: start the proxy, download the CA certificate, then trust it on the client.</span>
+        <button id="proxyDownloadCaBtn" class="btn small ghost" type="button" title="Download the CA certificate for HTTPS capture">Download CA</button>
+        <button id="proxyResetCaBtn" class="btn small ghost" type="button" title="Delete the CA and make a new one on the next Start">Reset CA</button>
+      </div>
+
+      <div id="proxyPendingWrap" class="proxy-pending" hidden>
+        <div class="proxy-pending-head">
+          <span class="field-label">Waiting breakpoints</span>
+          <span id="proxyPendingCount" class="meta"></span>
+        </div>
+        <div id="proxyPendingList" class="proxy-pending-list"></div>
+        <div id="proxyPendingEditor" class="proxy-editor"></div>
+      </div>
+
+      <div class="proxy-captures-head">
+        <span class="field-label">Captured calls</span>
+        <span id="proxyCaptureCount" class="meta">0</span>
+        <span class="resp-tools-spacer"></span>
+        <button id="proxySelectAllBtn" class="btn small ghost" type="button">Select all</button>
+        <button id="proxyClearBtn" class="btn small ghost" type="button">Clear</button>
+      </div>
+      <div id="proxyCaptureTable" class="proxy-table-wrap"></div>
+      <div id="proxyDetail" class="proxy-detail" hidden></div>
+
+      <div class="proxy-save-row">
+        <label class="field proxy-name-field">
+          <span class="field-label">New collection name</span>
+          <input id="proxyCollectionName" type="text" spellcheck="false" autocomplete="off" placeholder="Proxy Captures" />
+        </label>
+        <button id="proxySaveBtn" class="btn primary" type="button">Save selected</button>
+      </div>
+      <p class="hint">Stop the proxy before saving. Saved requests keep captured headers, including <code>Authorization</code> and <code>Cookie</code>. Binary or cut bodies are not saved. Each response is saved as an example.</p>
+
+      <div class="modal-foot">
+        <button id="proxyNewWindowBtn" class="btn ghost" type="button" title="Open Proxy in a new tab of this browser">New window</button>
+        <button class="btn ghost" type="button" data-close="proxyModal">Close</button>
       </div>
     </div>
   </div>
