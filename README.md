@@ -203,9 +203,9 @@ The proxy runs inside the Flask process with mitmproxy. Only one proxy session c
 | Mode | What it does |
 |---|---|
 | Manual | Edit the grid directly; **+ Field** and **+ Row** add columns/records, and ✕ in a field header removes the field |
-| Script | Write JavaScript that returns an array of objects, then **Generate** |
-| Regex | Enter a pattern, flags, field name and sample text; each match becomes a row |
-| Rule | Pick a field name and a generator (email, full name, UUID, date, integer, …) plus a row count |
+| Script | A Python script loops `n` times (default 1) over the current fields. Each value is plain text or `xeger("pattern")`. **Generate** runs it on the server with Python xeger |
+| Regex | Enter a Python xeger pattern, pick a field name from the dropdown of fields below and set rows. **Generate** makes random values that match the pattern |
+| Rule | Pick a field name and a generator (email, full name, UUID, date, integer, …) plus a row count. **Custom (Python xeger)** lets you write your own rule with a regex pattern |
 
 Pick a **Collection** and a **Request** to fill the grid fields from the request body params. Tick **Include headers** to add fields named `headers_{key}`. Remove a field with ✕ in its header, or add one with **+ Field**.
 
@@ -279,6 +279,7 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 | `DELETE` | `/api/environments/<id>` | Delete an environment |
 | `GET` | `/api/testdata` | All datasets and matrices |
 | `POST` | `/api/testdata/datasets` | Create/update `{ id?, name, mode, fields, rows, config }` |
+| `POST` | `/api/testdata/generate` | Generate rows with Python xeger for `{ mode, fields, rows, config }`; returns `{ fields, rows }` |
 | `DELETE` | `/api/testdata/datasets/<id>` | Delete a dataset and its matrices |
 | `POST` | `/api/testdata/matrices` | Create/update `{ id?, name, collectionId, datasetId, cells }` |
 | `DELETE` | `/api/testdata/matrices/<id>` | Delete a matrix |

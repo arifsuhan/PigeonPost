@@ -653,35 +653,38 @@
           </div>
 
           <div class="ds-config" data-ds-config="script" hidden>
+            <div class="modal-row three">
+              <label class="field">
+                <span class="field-label">Loop count (n)</span>
+                <input id="datasetScriptCount" type="text" inputmode="numeric" value="1" />
+              </label>
+            </div>
             <label class="field">
-              <span class="field-label">Script — return an array of objects</span>
-              <textarea id="datasetScript" class="code mini" spellcheck="false">return [
-  { name: "Ada", email: "ada@example.com" },
-  { name: "Grace", email: "grace@example.com" }
-];</textarea>
+              <span class="field-label">Script (Python) — loop n times and fill rows</span>
+              <textarea id="datasetScript" class="code mini" spellcheck="false"></textarea>
             </label>
-            <p class="hint">Runs in your browser with plain JavaScript; <code>pm</code> is not available here.</p>
+            <div class="ds-actions">
+              <button id="datasetScriptResetBtn" class="btn small ghost" type="button">Fill from fields</button>
+            </div>
+            <p class="hint">The script fills the fields below the Generate button automatically until you edit it. Use a static value like <code>"abc"</code> or <code>xeger("[A-Z]{3}")</code> for a Python xeger value.</p>
           </div>
 
           <div class="ds-config" data-ds-config="regex" hidden>
             <div class="modal-row three">
               <label class="field">
-                <span class="field-label">Pattern</span>
+                <span class="field-label">Pattern (Python xeger)</span>
                 <input id="datasetRegex" type="text" spellcheck="false" value="[\\w.+-]+@[\\w-]+\\.[\\w.]+" />
               </label>
               <label class="field">
-                <span class="field-label">Flags</span>
-                <input id="datasetRegexFlags" type="text" spellcheck="false" value="g" />
+                <span class="field-label">Field name</span>
+                <select id="datasetRegexField"></select>
               </label>
               <label class="field">
-                <span class="field-label">Field name</span>
-                <input id="datasetRegexField" type="text" spellcheck="false" value="email" />
+                <span class="field-label">Rows</span>
+                <input id="datasetRegexCount" type="text" inputmode="numeric" value="5" />
               </label>
             </div>
-            <label class="field">
-              <span class="field-label">Sample text — every match becomes a row</span>
-              <textarea id="datasetSample" class="code mini" spellcheck="false" placeholder="ada@example.com, grace@example.com"></textarea>
-            </label>
+            <p class="hint">Generates random values that match the pattern with Python xeger. Pick the field name from the fields below; its values are replaced and other fields stay.</p>
           </div>
 
           <div class="ds-config" data-ds-config="rule" hidden>
@@ -706,6 +709,7 @@
                   <option value="word">Word</option>
                   <option value="sentence">Sentence</option>
                   <option value="url">URL</option>
+                  <option value="custom">Custom (Python xeger)</option>
                 </select>
               </label>
               <label class="field">
@@ -713,6 +717,13 @@
                 <input id="datasetRuleCount" type="text" inputmode="numeric" value="5" />
               </label>
             </div>
+            <div class="modal-row" id="datasetRulePatternRow" hidden>
+              <label class="field">
+                <span class="field-label">Custom rule pattern (Python xeger)</span>
+                <input id="datasetRulePattern" type="text" spellcheck="false" placeholder="[A-Z]{2}-\d{4}" />
+              </label>
+            </div>
+            <p class="hint">Pick <b>Custom (Python xeger)</b> to write your own rule with a regex pattern. Each row gets a random value that matches it.</p>
           </div>
 
           <div class="ds-actions">

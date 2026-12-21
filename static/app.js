@@ -7092,7 +7092,47 @@ async function importEnvironmentData(data) {
 /* ------------------------------------------------------------------ */
 /* Test data                                                          */
 /* ------------------------------------------------------------------ */
-const DEFAULT_DATASET_SCRIPT = 'return [\n  { name: "Ada", email: "ada@example.com" },\n  { name: "Grace", email: "grace@example.com" }\n];';
+/* Python script template for the current fields, with loop count n (default 1). */
+function datasetScriptTemplate(fields, count = 1) {
+  const list = (Array.isArray(fields) && fields.length ? fields : ["field1"])
+    .map((field, index) => String(field ?? "").trim() || `field${index + 1}`);
+  const n = Math.max(1, Math.trunc(Number(count)) || 1);
+  const entries = list
+    .map((field) => `        ${JSON.stringify(field)}: "",  # static text or xeger("[A-Z]{3}")`)
+    .join("\n");
+  return `# Python script. One row per loop.\n# Use a static value or xeger(pattern) for a Python xeger value.\nn = ${n}\nrows = []\nfor i in range(n):\n    rows.append({\n${entries}\n    })\n`;
+}
+
+function isLegacyDatasetScript(script) {
+  return typeof script === "string" && /^\s*return\s*\[/.test(script);
+}
+
+function populateDatasetRegexField(fields, wanted) {
+  const select = $("#datasetRegexField");
+  if (!select) return;
+  const names = (Array.isArray(fields) ? fields : [])
+    .map((field, index) => String(field ?? "").trim() || `field${index + 1}`);
+  if (!names.length) names.push("field1");
+  select.innerHTML = "";
+  for (const name of names) {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name;
+    select.appendChild(option);
+  }
+  select.value = names.includes(wanted) ? wanted : names[0];
+}
+
+function syncDatasetRegexField() {
+  const draft = state.datasetDraft;
+  if (!draft) return;
+  populateDatasetRegexField(draft.fields, draft.config?.regexField || document.querySelector("#datasetRegexField")?.value || "");
+}
+
+function syncDatasetRulePattern() {
+  const row = $("#datasetRulePatternRow");
+  if (row) row.hidden = $("#datasetRule")?.value !== "custom";
+}
 const FIRST_NAMES = ["Ada", "Grace", "Alan", "Katherine", "Linus", "Margaret", "Dennis", "Barbara"];
 const LAST_NAMES = ["Lovelace", "Hopper", "Turing", "Johnson", "Torvalds", "Hamilton", "Ritchie", "Liskov"];
 const WORDS = ["alpha", "bravo", "cobalt", "delta", "ember", "forest", "glacier", "harbor", "indigo", "jasper"];
@@ -7337,19 +7377,22 @@ function renderDatasetEditor() {
   $("#datasetName").value = draft.name || "";
   $("#datasetMode").value = draft.mode || "manual";
   const config = draft.config || {};
-  $("#datasetScript").value = config.script ?? DEFAULT_DATASET_SCRIPT;
+  const autoScript = config.scriptAuto === true || !config.script || isLegacyDatasetScript(config.script);
+  $("#datasetScriptCount").value = String(config.scriptCount ?? 1);
+  $("#datasetScript").value = autoScript ? datasetScriptTemplate(draft.fields, config.scriptCount ?? 1) : config.script;
   $("#datasetRegex").value = config.pattern ?? "[\\w.+-]+@[\\w-]+\\.[\\w.]+";
-  $("#datasetRegexFlags").value = config.flags ?? "g";
-  $("#datasetRegexField").value = config.regexField ?? "email";
-  $("#datasetSample").value = config.sample ?? "";
+  $("#datasetRegexCount").value = String(config.regexCount ?? 5);
   $("#datasetRuleField").value = config.ruleField ?? "email";
   $("#datasetRule").value = config.rule ?? "email";
+  $("#datasetRulePattern").value = config.rulePattern ?? "";
   $("#datasetRuleCount").value = String(config.count ?? 5);
   $("#datasetIncludeHeaders").checked = Boolean(config.includeHeaders);
   $("#deleteDatasetBtn").hidden = !draft.id;
   syncDatasetConfigVisibility();
+  syncDatasetRulePattern();
   populateDatasetSource();
   renderDatasetGrid();
+  populateDatasetRegexField(draft.fields, config.regexField);
   renderDatasetList();
 }
 
@@ -7556,6 +7599,7 @@ function renderDatasetGrid() {
   wrap.appendChild(table);
 
   $("#datasetCount").textContent = `${draft.fields.length} field${draft.fields.length === 1 ? "" : "s"} · ${draft.rows.length} row${draft.rows.length === 1 ? "" : "s"}`;
+  syncDatasetRegexField();
 }
 
 function readDatasetGrid() {
@@ -7592,12 +7636,14 @@ function collectDatasetConfig() {
     requestKey: $("#datasetRequest")?.value || "",
     includeHeaders: Boolean($("#datasetIncludeHeaders")?.checked),
     script: $("#datasetScript").value,
+    scriptAuto: state.datasetDraft?.config?.scriptAuto === true || !state.datasetDraft?.config?.script || isLegacyDatasetScript(state.datasetDraft?.config?.script),
+    scriptCount: Math.max(1, Number($("#datasetScriptCount")?.value) || 1),
     pattern: $("#datasetRegex").value,
-    flags: $("#datasetRegexFlags").value || "g",
-    sample: $("#datasetSample").value,
-    regexField: $("#datasetRegexField").value.trim() || "value",
+    regexField: $("#datasetRegexField")?.value || "",
+    regexCount: Math.max(1, Number($("#datasetRegexCount")?.value) || 5),
     ruleField: $("#datasetRuleField").value.trim() || "value",
     rule: $("#datasetRule").value,
+    rulePattern: $("#datasetRulePattern").value,
     count: Number($("#datasetRuleCount").value) || 5,
   };
 }
@@ -7637,40 +7683,52 @@ async function generateDatasetValues() {
 
   try {
     if (draft.mode === "script") {
-      const fn = new AsyncFunction(draft.config.script || "");
-      const result = await fn();
-      if (!Array.isArray(result)) throw new Error("Script must return an array");
-      const fields = [];
-      for (const row of result) {
-        if (!row || typeof row !== "object" || Array.isArray(row)) continue;
-        for (const key of Object.keys(row)) if (!fields.includes(key)) fields.push(key);
-      }
-      if (!fields.length) throw new Error("Script returned no object rows");
-      draft.fields = fields;
-      draft.rows = result
-        .filter((row) => row && typeof row === "object" && !Array.isArray(row))
-        .map((row) => {
-          const out = {};
-          for (const field of fields) out[field] = row[field] == null ? "" : String(row[field]);
-          return out;
-        });
+      const result = await api("/api/testdata/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: "script",
+          fields: draft.fields,
+          rows: draft.rows,
+          config: draft.config,
+        }),
+      });
+      draft.fields = result.fields;
+      draft.rows = result.rows;
     } else if (draft.mode === "regex") {
       if (!draft.config.pattern) throw new Error("Regex pattern is required");
-      if (!draft.config.sample) throw new Error("Add sample text to extract matches from");
-      let flags = draft.config.flags || "g";
-      if (!flags.includes("g")) flags += "g";
-      const regex = new RegExp(draft.config.pattern, flags);
-      const field = draft.config.regexField;
-      const rows = Array.from(draft.config.sample.matchAll(regex), (match) => ({ [field]: match[0] }));
-      if (!rows.length) throw new Error("No matches found in the sample text");
-      draft.fields = [field];
-      draft.rows = rows;
+      if (!draft.config.regexField) throw new Error("Pick a field name");
+      const result = await api("/api/testdata/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          mode: "regex",
+          fields: draft.fields,
+          rows: draft.rows,
+          config: draft.config,
+        }),
+      });
+      draft.fields = result.fields;
+      draft.rows = result.rows;
     } else if (draft.mode === "rule") {
-      const count = Math.min(Math.max(Number(draft.config.count) || 1, 1), 500);
-      const values = Array.from({ length: count }, (_, index) => ruleValue(draft.config.rule, index));
-      const merged = mergeRuleValues(draft.fields, draft.rows, draft.config.ruleField, values);
-      draft.fields = merged.fields;
-      draft.rows = merged.rows;
+      if (draft.config.rule === "custom") {
+        if (!draft.config.rulePattern) throw new Error("Custom rule pattern is required");
+        const result = await api("/api/testdata/generate", {
+          method: "POST",
+          body: JSON.stringify({
+            mode: "rule",
+            fields: draft.fields,
+            rows: draft.rows,
+            config: draft.config,
+          }),
+        });
+        draft.fields = result.fields;
+        draft.rows = result.rows;
+      } else {
+        const count = Math.min(Math.max(Number(draft.config.count) || 1, 1), 500);
+        const values = Array.from({ length: count }, (_, index) => ruleValue(draft.config.rule, index));
+        const merged = mergeRuleValues(draft.fields, draft.rows, draft.config.ruleField, values);
+        draft.fields = merged.fields;
+        draft.rows = merged.rows;
+      }
     } else if (!draft.rows.length) {
       draft.rows = [Object.fromEntries(draft.fields.map((field) => [field, ""]))];
     }
@@ -9821,6 +9879,27 @@ function init() {
     state.datasetDraft.mode = $("#datasetMode").value;
     syncDatasetConfigVisibility();
   });
+  $("#datasetScript")?.addEventListener("input", (event) => {
+    if (!state.datasetDraft) return;
+    state.datasetDraft.config = { ...(state.datasetDraft.config || {}), script: event.target.value, scriptAuto: false };
+  });
+  $("#datasetScriptCount")?.addEventListener("change", () => {
+    const draft = collectDatasetDraft();
+    if (!draft) return;
+    draft.config.scriptCount = Math.max(1, Number($("#datasetScriptCount").value) || 1);
+    if (draft.config.scriptAuto) draft.config.script = "";
+    state.datasetDraft = draft;
+    renderDatasetEditor();
+  });
+  $("#datasetScriptResetBtn")?.addEventListener("click", () => {
+    const draft = collectDatasetDraft();
+    if (!draft) return;
+    draft.config.scriptAuto = true;
+    draft.config.script = "";
+    state.datasetDraft = draft;
+    renderDatasetEditor();
+  });
+  $("#datasetRule")?.addEventListener("change", syncDatasetRulePattern);
   $("#generateDatasetBtn").addEventListener("click", generateDatasetValues);
   $("#addDatasetFieldBtn").addEventListener("click", addDatasetField);
   $("#addDatasetRowBtn").addEventListener("click", addDatasetRow);

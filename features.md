@@ -169,11 +169,11 @@ Open **More → Test data**. A **Test data** tab opens in the open-tabs strip ab
 | Mode | What it does |
 |---|---|
 | Manual | Edit the grid directly. **+ Field** adds a column, **+ Row** adds a record, and ✕ in a field header removes the field. |
-| Script | Write JavaScript that returns an array of objects, then press **Generate**. It runs in the browser with plain JavaScript. |
-| Regex | Enter a pattern, flags, a field name and sample text. Each match becomes a row. |
-| Rule | Pick a field name, a generator and a row count, then press **Generate**. Other fields stay. If the field name already exists, **Generate** updates its values. |
+| Script | A Python script fills the fields below the Generate button and loops `n` times (default 1). Each field value is plain text or `xeger("pattern")` for a Python xeger value. The script updates when the fields change until you edit it; press **Fill from fields** to rebuild it. Press **Generate** to run it on the server. |
+| Regex | Enter a Python xeger pattern and a row count. Pick the field name from the dropdown of fields below. **Generate** replaces that field's values on the server with random values that match the pattern; other fields stay. |
+| Rule | Pick a field name, a generator and a row count, then press **Generate**. Other fields stay. If the field name already exists, **Generate** updates its values. Pick **Custom (Python xeger)** to write your own rule with a regex pattern. |
 
-**Rule generators:** email, full name, first name, username, phone, UUID, integer, decimal, boolean, date (YYYY-MM-DD), word, sentence, URL.
+**Rule generators:** email, full name, first name, username, phone, UUID, integer, decimal, boolean, date (YYYY-MM-DD), word, sentence, URL, custom (Python xeger pattern).
 
 **Fill from a request:** pick a **Collection** and then a **Request**. The fields become the request body param labels (JSON keys, or form keys). Tick **Include headers** to add one field per header, labelled `headers_{key}`. You can remove any field with ✕ and add more with **+ Field**.
 

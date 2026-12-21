@@ -20,6 +20,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import requests
 from flask import Flask, jsonify, render_template, request, send_file
+from xeger import Xeger
 
 from proxy_capture import ProxyError, build_collection, proxy_manager
 
@@ -36,6 +37,15 @@ REPORTS_PATH = DATA_DIR / "reports.json"
 COOKIES_PATH = DATA_DIR / "cookies.json"
 TOKENS_PATH = DATA_DIR / "tokens.json"
 DATASET_MODES = {"manual", "script", "regex", "rule"}
+DATASET_ROW_LIMIT = 500
+DATASET_SCRIPT_BUILTINS = {
+    "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
+    "enumerate": enumerate, "float": float, "int": int, "isinstance": isinstance,
+    "len": len, "list": list, "max": max, "min": min, "range": range,
+    "round": round, "set": set, "sorted": sorted, "str": str, "sum": sum,
+    "tuple": tuple, "zip": zip,
+    "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
+}
 HISTORY_LIMIT = 50
 REPORT_LIMIT = 10
 
@@ -1609,9 +1619,123 @@ def _clean_dataset(payload: dict) -> tuple[dict, str | None]:
     }, None
 
 
+def _xeger_value(pattern: str) -> str:
+    text = str(pattern or "")
+    if not text:
+        raise ValueError("Regex pattern is required")
+    return str(Xeger().xeger(text))
+
+
+def _dataset_count(value, default: int = 5) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        count = default
+    return max(1, min(count, DATASET_ROW_LIMIT))
+
+
+def _merge_dataset_field(fields: list[str], rows: list, field: str, values: list[str]) -> tuple[list[str], list[dict]]:
+    """Set one field to generated values. Other fields and their rows stay."""
+    name = str(field or "").strip() or "value"
+    next_fields = list(fields) if name in fields else [*fields, name]
+    next_rows = []
+    for row in rows if isinstance(rows, list) else []:
+        item = row if isinstance(row, dict) else {}
+        next_rows.append({key: "" if item.get(key) is None else str(item.get(key)) for key in next_fields})
+    while len(next_rows) < len(values):
+        next_rows.append({key: "" for key in next_fields})
+    for index, value in enumerate(values):
+        next_rows[index][name] = str(value)
+    return next_fields, next_rows
+
+
+def _dataset_script_rows(script, fields: list[str]) -> tuple[list[str], list[dict]]:
+    """Run a Python script. It builds rows with static values or xeger(pattern)."""
+    source = str(script or "")
+    if not source.strip():
+        raise ValueError("Script is empty")
+
+    def xeger(pattern):
+        return _xeger_value(pattern)
+
+    env = {"__builtins__": DATASET_SCRIPT_BUILTINS, "xeger": xeger, "fields": list(fields)}
+    try:
+        exec(compile(source, "<dataset script>", "exec"), env, env)
+    except Exception as exc:
+        raise ValueError(f"Script error: {exc}") from exc
+
+    raw_rows = env.get("rows")
+    if raw_rows is None:
+        raw_rows = env.get("result")
+    if not isinstance(raw_rows, list):
+        raise ValueError("Script must set rows to a list of objects")
+    if len(raw_rows) > DATASET_ROW_LIMIT:
+        raise ValueError(f"Script returned more than {DATASET_ROW_LIMIT} rows")
+
+    out_fields = list(fields)
+    kept = []
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        for key in row:
+            name = str(key).strip()
+            if name and name not in out_fields:
+                out_fields.append(name)
+        kept.append(row)
+    if not kept:
+        raise ValueError("Script returned no object rows")
+    out_rows = [
+        {field: "" if row.get(field) is None else str(row.get(field)) for field in out_fields}
+        for row in kept
+    ]
+    return out_fields, out_rows
+
+
+def generate_dataset(payload: dict) -> tuple[dict, str | None]:
+    """Generate dataset rows with Python xeger for the Test data modes."""
+    mode = payload.get("mode")
+    fields = [str(field).strip() for field in (payload.get("fields") or []) if str(field).strip()]
+    rows = payload.get("rows") if isinstance(payload.get("rows"), list) else []
+    config = payload.get("config") if isinstance(payload.get("config"), dict) else {}
+    try:
+        if mode == "script":
+            out_fields, out_rows = _dataset_script_rows(config.get("script"), fields)
+        elif mode == "regex":
+            field = str(config.get("regexField") or "").strip() or (fields[0] if fields else "value")
+            count = _dataset_count(config.get("regexCount", config.get("count", 5)))
+            values = [_xeger_value(config.get("pattern", "")) for _ in range(count)]
+            out_fields, out_rows = _merge_dataset_field(fields, rows, field, values)
+        elif mode == "rule":
+            if config.get("rule") != "custom":
+                return {}, "Preset rules run in the browser; use rule = custom for a Python xeger rule"
+            field = str(config.get("ruleField") or "").strip() or (fields[0] if fields else "value")
+            pattern = config.get("rulePattern") or config.get("pattern") or ""
+            count = _dataset_count(config.get("ruleCount", config.get("count", 5)))
+            values = [_xeger_value(pattern) for _ in range(count)]
+            out_fields, out_rows = _merge_dataset_field(fields, rows, field, values)
+        else:
+            return {}, "Unknown generate mode"
+    except ValueError as exc:
+        return {}, str(exc)
+    except Exception as exc:
+        return {}, f"Generate failed: {exc}"
+    return {"fields": out_fields, "rows": out_rows}, None
+
+
 @app.get("/api/testdata")
 def get_test_data():
     return jsonify(load_test_data())
+
+
+@app.post("/api/testdata/generate")
+def generate_test_data():
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid payload"}), 400
+    result, error = generate_dataset(payload)
+    if error:
+        return jsonify({"error": error}), 400
+    return jsonify(result)
 
 
 @app.post("/api/testdata/datasets")

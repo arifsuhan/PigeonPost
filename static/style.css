@@ -872,6 +872,7 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
 .modal-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-row[hidden] { display: none; }
 .modal-row input, .modal-row select { width: 100%; }
 .modal-tabs { padding: 0; }
 .modal-panels { display: block; }

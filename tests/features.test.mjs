@@ -28,6 +28,7 @@ function createApp() {
       matrixForRun, matrixCellFor, matrixCheck, runnerCases,
       collectFolderKeys, buildReportHtml,
       datasetBodyParamKeys, datasetHeaderKeys, datasetFieldsFromRequest,
+      datasetScriptTemplate, isLegacyDatasetScript,
       mergeRuleValues, applyDatasetHeaders, requestDatasetId, runnerDatasetForNode,
       requestSettings, renderRequestDataset, writeRequestDataset,
       buildRequest, loadRunnerNodes, runnerCaseCount,
@@ -395,6 +396,23 @@ test("request links a dataset and each mode selects it automatically", () => {
   assert.equal(state.runnerItemDatasets.get(0), "ds1");
   assert.equal(state.runnerItemDatasets.has(1), false);
   assert.equal(runnerDatasetForNode(0).id, "ds1");
+});
+
+test("script template uses current fields and loop count n", () => {
+  const { datasetScriptTemplate, isLegacyDatasetScript } = createApp();
+  const script = datasetScriptTemplate(["name", "email"], 2);
+  assert.match(script, /n = 2/);
+  assert.match(script, /for i in range\(n\):/);
+  assert.match(script, /"name": ""/);
+  assert.match(script, /"email": ""/);
+  assert.match(script, /xeger\("\[A-Z\]\{3\}"\)/);
+
+  const single = datasetScriptTemplate([], 0);
+  assert.match(single, /n = 1/);
+  assert.match(single, /"field1": ""/);
+
+  assert.equal(isLegacyDatasetScript('return [\n  { name: "Ada" }\n];'), true);
+  assert.equal(isLegacyDatasetScript("n = 1\nrows = []\n"), false);
 });
 
 test("rule generate updates an existing field and keeps other fields", () => {
