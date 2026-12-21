@@ -91,6 +91,12 @@ const state = {
     detail: null,
     pollTimer: null,
     saving: false,
+    tabOpen: false,
+    view: "request", // "request" | "proxy" | "docked"
+    search: "",
+    filterMethod: "",
+    filterStatus: "",
+    filterFlag: "",
   },
 };
 
@@ -298,16 +304,8 @@ function isProxyStandalone() {
 function closeModal(id) {
   if (id === "runnerModal" && state.runnerRunning) return;
   if (id === "proxyModal") {
-    state.proxy.open = false;
-    if (!state.proxy.running) stopProxyPolling();
-    if (isProxyStandalone()) {
-      hideModal(id);
-      window.close();
-      setTimeout(() => {
-        if (!window.closed) window.location.href = window.location.pathname;
-      }, 150);
-      return;
-    }
+    closeProxyTab();
+    return;
   }
   hideModal(id);
 }
@@ -1138,7 +1136,7 @@ function renderTabs() {
   if (!strip) return;
   strip.innerHTML = "";
 
-  if (!state.tabs.length) {
+  if (!state.tabs.length && !state.proxy.tabOpen) {
     const empty = document.createElement("span");
     empty.className = "tabs-empty";
     empty.textContent = "No open requests";
@@ -1165,6 +1163,35 @@ function renderTabs() {
     close.addEventListener("click", (event) => {
       event.stopPropagation();
       closeTabs([tab.id]);
+    });
+
+    el.append(label, close);
+    strip.appendChild(el);
+  }
+
+  if (state.proxy.tabOpen) {
+    const el = document.createElement("div");
+    const view = state.proxy.view;
+    el.className = "open-tab proxy-tab" +
+      (view === "proxy" ? " active" : "") +
+      (view === "docked" ? " docked" : "");
+    el.title = "Proxy";
+
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "open-tab-label";
+    label.textContent = "Proxy";
+    label.addEventListener("click", () => setProxyView("proxy"));
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "open-tab-close";
+    close.innerHTML = "&#10005;";
+    close.title = "Close Proxy tab";
+    close.setAttribute("aria-label", "Close Proxy tab");
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeProxyTab();
     });
 
     el.append(label, close);
@@ -1204,6 +1231,10 @@ async function activateTab(id) {
   if (!tab) return;
   if (state.activeCollection?.id !== tab.collectionId) {
     await selectCollection(tab.collectionId);
+  }
+  if (state.proxy.view === "proxy") {
+    state.proxy.view = "request";
+    applyProxyViewLayout();
   }
   state.activeTabId = tab.id;
   state.selected = tab.item;
@@ -4517,21 +4548,107 @@ function makeResponse(response) {
   };
 }
 
-function createPm({ response, request, vars, runtimeVars, results, pending = [], item = null, cookieScopeId = null }) {
+/* Apply script environment changes to a copy of an environment's value rows. */
+function applyEnvironmentOps(values, operations) {
+  const out = (Array.isArray(values) ? values : []).map((entry) => ({ ...entry }));
+  for (const change of operations || []) {
+    if (!change) continue;
+    if (change.op === "clear") {
+      out.length = 0;
+      continue;
+    }
+    const key = String(change.key ?? "").trim();
+    if (!key) continue;
+    const index = out.findIndex((entry) => entry && String(entry.key) === key);
+    if (change.op === "set") {
+      if (index >= 0) out[index] = { ...out[index], key, value: change.value, enabled: true };
+      else out.push({ key, value: change.value, enabled: true });
+    } else if (change.op === "unset" && index >= 0) {
+      out.splice(index, 1);
+    }
+  }
+  return out;
+}
+
+function uniqueEnvironmentName(base = "Script environment") {
+  const names = new Set(state.environments.map((env) => String(env.name || "").toLowerCase()));
+  if (!names.has(base.toLowerCase())) return base;
+  let index = 2;
+  while (names.has(`${base} ${index}`.toLowerCase())) index += 1;
+  return `${base} ${index}`;
+}
+
+/* Save pm.environment changes to the selected environment. Create one if none is selected. */
+async function persistEnvironmentChanges(targetEnv, operations, { runner = false } = {}) {
+  if (!Array.isArray(operations) || !operations.length) return null;
+  const existing = targetEnv && targetEnv.id ? targetEnv : null;
+  const values = applyEnvironmentOps(existing?.values || [], operations);
+  const name = existing ? (existing.name || "Untitled environment") : uniqueEnvironmentName();
+  const payload = { name, values };
+  if (existing) payload.id = existing.id;
+  let saved;
+  try {
+    saved = await api("/api/environments", { method: "POST", body: JSON.stringify(payload) });
+  } catch (err) {
+    toast(`Environment save failed: ${err.message}`, true);
+    return null;
+  }
+  let stored = state.environments.find((entry) => entry.id === saved.id);
+  if (stored) {
+    stored.name = saved.name || name;
+    stored.values = Array.isArray(saved.values) ? saved.values : values;
+  } else {
+    stored = { id: saved.id, name: saved.name || name, values: Array.isArray(saved.values) ? saved.values : values };
+    state.environments.push(stored);
+  }
+  if (runner) {
+    state.runnerEnvId = stored.id;
+    if ($("#runnerEnvSelect")) populateRunnerScopes();
+  } else {
+    state.activeEnvId = stored.id;
+  }
+  renderEnvSelect();
+  return stored;
+}
+
+function createPm({ response, request, vars, runtimeVars, results, pending = [], item = null, cookieScopeId = null, envChanges = null }) {
   const requestCookieScope = cookieScopeId || activeCookieScopeId();
-  const environment = {
+  const recordEnv = (op, key, value) => {
+    if (envChanges) envChanges.push(value === undefined ? { op, key: String(key ?? "") } : { op, key: String(key ?? ""), value });
+  };
+  const runtimeEnvironment = {
     get: (key) => vars[key],
     has: (key) => key in vars,
     set: (key, value) => { vars[key] = value; runtimeVars[key] = value; },
     unset: (key) => { delete vars[key]; delete runtimeVars[key]; },
-    clear: () => { for (const key of Object.keys(vars)) delete vars[key]; },
+    clear: () => {
+      for (const key of Object.keys(vars)) delete vars[key];
+      for (const key of Object.keys(runtimeVars)) delete runtimeVars[key];
+    },
     toObject: () => ({ ...vars }),
+  };
+  const environment = {
+    ...runtimeEnvironment,
+    set: (key, value) => {
+      vars[key] = value;
+      runtimeVars[key] = value;
+      recordEnv("set", key, value);
+    },
+    unset: (key) => {
+      delete vars[key];
+      delete runtimeVars[key];
+      recordEnv("unset", key);
+    },
+    clear: () => {
+      runtimeEnvironment.clear();
+      recordEnv("clear", "");
+    },
   };
 
   return {
     environment,
-    variables: environment,
-    globals: environment,
+    variables: runtimeEnvironment,
+    globals: runtimeEnvironment,
     collectionVariables: {
       get: (key) => vars[key],
       set: (key, value) => { vars[key] = value; runtimeVars[key] = value; },
@@ -4636,6 +4753,8 @@ async function executeNode(node, rowVars = null, context = null) {
   const logs = [];
   const tests = [];
   const item = node.item;
+  const envChanges = [];
+  const isRunner = Boolean(context && Object.prototype.hasOwnProperty.call(context, "env"));
 
   // 0. OAuth 2 token: get, refresh or fetch one before building the request.
   let oauthError = null;
@@ -4660,6 +4779,7 @@ async function executeNode(node, rowVars = null, context = null) {
         pending,
         item,
         cookieScopeId: cookieScope,
+        envChanges,
       }), logs, pending);
     } catch (err) {
       tests.push({ name: "pre-request script", passed: false, error: err.message || String(err) });
@@ -4720,10 +4840,15 @@ async function executeNode(node, rowVars = null, context = null) {
         pending,
         item,
         cookieScopeId: cookieScope,
+        envChanges,
       }), logs, pending);
     } catch (err) {
       tests.push({ name: "test script", passed: false, error: err.message || String(err) });
     }
+  }
+
+  if (envChanges.length) {
+    await persistEnvironmentChanges(env, envChanges, { runner: isRunner });
   }
 
   const result = {
@@ -6614,6 +6739,10 @@ function toggleEditorFullscreen(panelName, btn) {
 
 function renderEnvSelect() {
   const select = $("#envSelect");
+  if (!select) {
+    renderCurl();
+    return;
+  }
   select.innerHTML = '<option value="">No environment</option>';
   for (const env of state.environments) {
     const option = document.createElement("option");
@@ -7442,6 +7571,103 @@ function proxyPendingKey(item) {
   return `${item.id}:${item.phase}`;
 }
 
+function proxyStatusBucket(capture) {
+  if (capture.status === null || capture.status === undefined) return capture.error ? "error" : "pending";
+  const code = Number(capture.status);
+  if (!Number.isFinite(code)) return "pending";
+  if (code >= 500) return "5xx";
+  if (code >= 400) return "4xx";
+  if (code >= 300) return "3xx";
+  if (code >= 200) return "2xx";
+  return "other";
+}
+
+function proxyMatchesFlag(capture, flag) {
+  if (!flag) return true;
+  if (flag === "binary") return Boolean(capture.binary);
+  if (flag === "truncated") return Boolean(capture.truncated);
+  return Boolean(capture.flags && capture.flags[flag]);
+}
+
+function proxyCaptureMatchesFilters(capture, filters) {
+  const method = filters.filterMethod;
+  if (method && String(capture.method || "").toUpperCase() !== method) return false;
+  if (filters.filterStatus) {
+    if (filters.filterStatus === "error") {
+      if (!capture.error) return false;
+    } else if (proxyStatusBucket(capture) !== filters.filterStatus) {
+      return false;
+    }
+  }
+  if (!proxyMatchesFlag(capture, filters.filterFlag)) return false;
+  const query = String(filters.search || "").trim().toLowerCase();
+  if (!query) return true;
+  const flags = [];
+  if (capture.flags?.mock) flags.push("mock");
+  if (capture.flags?.requestEdited) flags.push("request edited req edited");
+  if (capture.flags?.responseEdited) flags.push("response edited resp edited");
+  if (capture.flags?.aborted) flags.push("aborted abort");
+  if (capture.flags?.timedOut) flags.push("timed out timeout");
+  if (capture.binary) flags.push("binary");
+  if (capture.truncated) flags.push("cut truncated");
+  const haystack = [
+    capture.method, capture.url, capture.host, capture.path,
+    capture.status, capture.statusText, capture.error, capture.mockTarget,
+    flags.join(" "),
+  ].filter((part) => part !== null && part !== undefined).join(" ").toLowerCase();
+  return query.split(/\s+/).every((part) => haystack.includes(part));
+}
+
+function proxyFilteredCaptures() {
+  const p = state.proxy;
+  const filters = {
+    search: p.search,
+    filterMethod: p.filterMethod,
+    filterStatus: p.filterStatus,
+    filterFlag: p.filterFlag,
+  };
+  return p.captures.filter((capture) => proxyCaptureMatchesFilters(capture, filters));
+}
+
+function proxyFiltersActive() {
+  const p = state.proxy;
+  return Boolean(String(p.search || "").trim() || p.filterMethod || p.filterStatus || p.filterFlag);
+}
+
+function updateProxyFilterReset() {
+  const btn = $("#proxyFilterResetBtn");
+  if (btn) btn.hidden = !proxyFiltersActive();
+}
+
+function resetProxyFilters({ render = true } = {}) {
+  const p = state.proxy;
+  p.search = "";
+  p.filterMethod = "";
+  p.filterStatus = "";
+  p.filterFlag = "";
+  const fields = {
+    proxySearchInput: "",
+    proxyFilterMethod: "",
+    proxyFilterStatus: "",
+    proxyFilterFlag: "",
+  };
+  for (const [id, value] of Object.entries(fields)) {
+    const field = $("#" + id);
+    if (field) field.value = value;
+  }
+  updateProxyFilterReset();
+  if (render) {
+    renderProxyCaptures();
+    updateProxyButtons();
+  }
+}
+
+function applyProxyFilters() {
+  updateProxyFilterReset();
+  renderProxyCaptures();
+  updateProxyButtons();
+}
+
 function proxyHeadersText(pairs) {
   return (pairs || []).map(([key, value]) => `${key}: ${value}`).join("\n");
 }
@@ -7608,17 +7834,19 @@ function applyProxyStatus(status, { notify = true } = {}) {
 
 function updateProxyButtons() {
   const p = state.proxy;
+  const filtered = proxyFilteredCaptures();
+  const filtering = proxyFiltersActive();
   const count = $("#proxyCaptureCount");
   if (count) {
     count.textContent = p.captures.length
-      ? `${p.captures.length} captured · ${p.selected.size} selected`
+      ? `${filtering ? `${filtered.length} of ${p.captures.length}` : p.captures.length} captured · ${p.selected.size} selected`
       : "0";
   }
-  const allSelected = p.captures.length > 0 && p.captures.every((item) => p.selected.has(item.id));
+  const allSelected = filtered.length > 0 && filtered.every((item) => p.selected.has(item.id));
   const selectAll = $("#proxySelectAllBtn");
   if (selectAll) {
     selectAll.textContent = allSelected ? "Clear selection" : "Select all";
-    selectAll.disabled = !p.captures.length;
+    selectAll.disabled = !filtered.length;
   }
   const clearBtn = $("#proxyClearBtn");
   if (clearBtn) clearBtn.disabled = p.running || !p.captures.length || p.pending.length > 0;
@@ -7894,7 +8122,13 @@ function renderProxyCaptures() {
     renderProxyDetail();
     return;
   }
-  const rows = p.captures.map((capture) => {
+  const visible = proxyFilteredCaptures();
+  if (!visible.length) {
+    wrap.innerHTML = '<p class="empty proxy-empty">No captured calls match the current search or filters.</p>';
+    renderProxyDetail();
+    return;
+  }
+  const rows = visible.map((capture) => {
     const flags = [];
     if (capture.flags?.mock) flags.push("mock");
     if (capture.flags?.requestEdited) flags.push("req edited");
@@ -7984,6 +8218,7 @@ function renderProxy() {
   const resetBtn = $("#proxyResetCaBtn");
   if (resetBtn) resetBtn.disabled = p.running;
   updateProxyButtons();
+  updateProxyFilterReset();
   renderProxyPending();
   renderProxyCaptures();
 }
@@ -8019,6 +8254,75 @@ async function refreshProxyStatus({ notify = true } = {}) {
   }
 }
 
+function applyProxyViewLayout() {
+  const p = state.proxy;
+  const panel = $("#proxyModal");
+  if (!panel) return;
+  if (isProxyStandalone()) {
+    if (panel.parentElement !== document.body) document.body.appendChild(panel);
+    panel.hidden = false;
+    return;
+  }
+  const view = p.tabOpen ? p.view : "request";
+  const layout = $(".layout");
+  const workspace = $(".workspace");
+  const requestPane = $(".request-pane");
+  const openTabs = $(".open-tabs");
+  if (layout) layout.classList.toggle("proxy-open", view === "docked");
+  if (workspace) workspace.classList.toggle("proxy-tab-view", view === "proxy");
+  panel.hidden = view === "request";
+  if (view === "proxy" && requestPane && openTabs) {
+    if (panel.parentElement !== requestPane || panel.previousElementSibling !== openTabs) {
+      requestPane.insertBefore(panel, openTabs.nextSibling);
+    }
+  } else if (layout && workspace) {
+    if (panel.parentElement !== layout || panel.previousElementSibling !== workspace) {
+      layout.appendChild(panel);
+    }
+  }
+  const modeBtn = $("#proxyModeBtn");
+  if (modeBtn) {
+    const docked = view === "docked";
+    modeBtn.textContent = docked ? "Show as tab" : "Show beside request";
+    modeBtn.title = docked
+      ? "Show Proxy as a tab in this window"
+      : "Show Proxy beside the request in this window";
+  }
+}
+
+function renderProxyView() {
+  applyProxyViewLayout();
+  if (!isProxyStandalone()) renderTabs();
+}
+
+function setProxyView(view) {
+  const p = state.proxy;
+  if (!p.tabOpen) return;
+  p.view = view === "docked" ? "docked" : "proxy";
+  p.open = true;
+  applyProxyViewLayout();
+  renderTabs();
+  if (proxyModalOpen()) renderProxy();
+}
+
+function closeProxyTab() {
+  const p = state.proxy;
+  p.tabOpen = false;
+  p.open = false;
+  p.view = "request";
+  stopProxyPolling();
+  if (isProxyStandalone()) {
+    hideModal("proxyModal");
+    window.close();
+    setTimeout(() => {
+      if (!window.closed) window.location.href = window.location.pathname;
+    }, 150);
+    return;
+  }
+  applyProxyViewLayout();
+  renderTabs();
+}
+
 function openProxyWindow() {
   const url = new URL(window.location.href);
   url.searchParams.set("proxy", "1");
@@ -8027,17 +8331,21 @@ function openProxyWindow() {
     toast("The browser blocked the new tab. Allow pop-ups for this site.", true);
     return;
   }
-  closeModal("proxyModal");
+  if (!isProxyStandalone()) closeProxyTab();
 }
 
 async function openProxy() {
-  showModal("proxyModal");
+  const wasOpen = state.proxy.tabOpen;
+  state.proxy.tabOpen = true;
   state.proxy.open = true;
+  state.proxy.view = "proxy";
   state.proxy.pendingKey = "";
   state.proxy.pendingDraft = null;
   state.proxy.editorKey = "";
   state.proxy.detailId = null;
   state.proxy.detail = null;
+  if (!wasOpen) resetProxyFilters({ render: false });
+  renderProxyView();
   try {
     const status = await api("/api/proxy/status");
     applyProxyStatus(status, { notify: false });
@@ -8085,6 +8393,7 @@ async function toggleProxy() {
     p.pendingDraft = null;
     p.editorKey = "";
     p.knownPending = new Set(p.pending.map(proxyPendingKey));
+    resetProxyFilters({ render: false });
     ensureProxyCollectionName();
     renderProxy();
     startProxyPolling();
@@ -8123,8 +8432,13 @@ async function syncProxyConfig() {
 
 function toggleProxySelectAll() {
   const p = state.proxy;
-  const all = p.captures.length > 0 && p.captures.every((item) => p.selected.has(item.id));
-  p.selected = all ? new Set() : new Set(p.captures.map((item) => item.id));
+  const visible = proxyFilteredCaptures();
+  if (!visible.length) return;
+  const all = visible.every((item) => p.selected.has(item.id));
+  for (const item of visible) {
+    if (all) p.selected.delete(item.id);
+    else p.selected.add(item.id);
+  }
   updateProxyButtons();
   renderProxyCaptures();
 }
@@ -8208,15 +8522,9 @@ async function saveProxyCollection() {
     p.selected.clear();
     const input = $("#proxyCollectionName");
     if (input) input.value = "";
-    if (isProxyStandalone()) {
-      renderProxy();
-      toast(`Saved ${result.requestCount} request${result.requestCount === 1 ? "" : "s"} to "${result.name}"`);
-      return;
-    }
     await loadCollections();
     await selectCollection(result.id);
-    hideModal("proxyModal");
-    p.open = false;
+    closeModal("proxyModal");
     stopProxyPolling();
     toast(`Saved ${result.requestCount} request${result.requestCount === 1 ? "" : "s"} to "${result.name}"`);
   } catch (err) {
@@ -8228,7 +8536,28 @@ async function saveProxyCollection() {
 
 function wireProxy() {
   $("#proxyBtn")?.addEventListener("click", openProxy);
-  $("#proxyNewWindowBtn")?.addEventListener("click", openProxyWindow);
+  $("#proxyModeBtn")?.addEventListener("click", () => {
+    setProxyView(state.proxy.view === "docked" ? "proxy" : "docked");
+  });
+  $("#proxyOpenTabBtn")?.addEventListener("click", openProxyWindow);
+  $("#proxyCloseBtn")?.addEventListener("click", closeProxyTab);
+  $("#proxySearchInput")?.addEventListener("input", (event) => {
+    state.proxy.search = event.target.value;
+    applyProxyFilters();
+  });
+  $("#proxyFilterMethod")?.addEventListener("change", (event) => {
+    state.proxy.filterMethod = event.target.value;
+    applyProxyFilters();
+  });
+  $("#proxyFilterStatus")?.addEventListener("change", (event) => {
+    state.proxy.filterStatus = event.target.value;
+    applyProxyFilters();
+  });
+  $("#proxyFilterFlag")?.addEventListener("change", (event) => {
+    state.proxy.filterFlag = event.target.value;
+    applyProxyFilters();
+  });
+  $("#proxyFilterResetBtn")?.addEventListener("click", () => resetProxyFilters());
   $("#proxyToggleBtn")?.addEventListener("click", toggleProxy);
   $("#proxySelectAllBtn")?.addEventListener("click", toggleProxySelectAll);
   $("#proxyClearBtn")?.addEventListener("click", clearProxyCaptures);
@@ -8843,6 +9172,10 @@ function wireShortcuts() {
     if (event.key === "Escape" && anyModalOpen()) {
       const open = $$(".modal").filter((modal) => !modal.hidden).pop();
       if (open) closeModal(open.id);
+      return;
+    }
+    if (event.key === "Escape" && proxyModalOpen()) {
+      closeModal("proxyModal");
       return;
     }
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
