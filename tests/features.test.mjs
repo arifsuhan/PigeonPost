@@ -28,7 +28,9 @@ function createApp() {
       matrixForRun, matrixCellFor, matrixCheck, runnerCases,
       collectFolderKeys, buildReportHtml,
       datasetBodyParamKeys, datasetHeaderKeys, datasetFieldsFromRequest,
-      mergeRuleValues,
+      mergeRuleValues, applyDatasetHeaders, requestDatasetId, runnerDatasetForNode,
+      requestSettings, renderRequestDataset, writeRequestDataset,
+      buildRequest, loadRunnerNodes, runnerCaseCount,
     };
   `, context);
   return context.__mp;
@@ -268,6 +270,131 @@ test("request body params and headers become dataset fields", () => {
     { name: "Grace", email: "grace@example.com" },
   ]);
   assert.deepEqual(plain(kept.rows), [{ name: "Grace", email: "grace@example.com", "headers_Content-Type": "", "headers_Authorization": "" }]);
+});
+
+test("dataset row fields replace request body values during a run", () => {
+  const { buildRequest } = createApp();
+  const jsonItem = {
+    request: {
+      method: "POST",
+      url: "http://a.test/people",
+      header: [
+        { key: "Content-Type", value: "application/json" },
+        { key: "Authorization", value: "Bearer old" },
+      ],
+      body: { mode: "raw", raw: '{"name":"Ada","age":30,"active":true}' },
+    },
+  };
+  const rowVars = {
+    name: "Grace",
+    age: "31",
+    active: "false",
+    "headers_Authorization": "Bearer new",
+  };
+  const builtJson = buildRequest(jsonItem, { ...rowVars }, { rowVars });
+  assert.deepEqual(JSON.parse(builtJson.body), { name: "Grace", age: 31, active: false });
+  assert.equal(builtJson.headers.Authorization, "Bearer new");
+  assert.equal(builtJson.headers["Content-Type"], "application/json");
+
+  const arrayItem = {
+    request: {
+      method: "POST",
+      url: "http://a.test/people",
+      body: { mode: "raw", raw: '[{"name":"Ada"},{"name":"Alan"}]' },
+    },
+  };
+  const builtArray = buildRequest(arrayItem, {}, { rowVars });
+  assert.deepEqual(JSON.parse(builtArray.body), [{ name: "Grace" }, { name: "Grace" }]);
+
+  const formItem = {
+    request: {
+      method: "POST",
+      url: "http://a.test/form",
+      body: {
+        mode: "urlencoded",
+        urlencoded: [
+          { key: "user", value: "ada" },
+          { key: "pass", value: "old" },
+        ],
+      },
+    },
+  };
+  const builtForm = buildRequest(formItem, {}, { rowVars: { user: "grace", pass: "secret" } });
+  assert.equal(builtForm.body, "user=grace&pass=secret");
+
+  const formDataItem = {
+    request: {
+      method: "POST",
+      url: "http://a.test/form",
+      body: { mode: "formdata", formdata: [{ key: "title", value: "old" }] },
+    },
+  };
+  const builtFormData = buildRequest(formDataItem, {}, { rowVars: { title: "new" } });
+  assert.deepEqual(plain(builtFormData.formData), [{ key: "title", type: "text", value: "new" }]);
+
+  const textItem = {
+    request: {
+      method: "POST",
+      url: "http://a.test/text",
+      body: { mode: "raw", raw: "plain old" },
+    },
+  };
+  const builtText = buildRequest(textItem, {}, { rowVars: { body: "plain new" } });
+  assert.equal(builtText.body, "plain new");
+});
+
+test("dataset headers_{key} replaces the request header with that key", () => {
+  const { applyDatasetHeaders } = createApp();
+  const headers = { Authorization: "Bearer old", "X-Trace": "keep", "Content-Type": "application/json" };
+  applyDatasetHeaders(headers, {
+    headers_authorization: "Bearer new",
+    "headers_X-Trace": "",
+    headers_Missing: "ignored",
+    name: "Ada",
+  });
+  assert.equal(headers.Authorization, "Bearer new");
+  assert.equal(headers["X-Trace"], "keep");
+  assert.equal(headers["Content-Type"], "application/json");
+  assert.equal(headers.Missing, undefined);
+});
+
+test("request links a dataset and each mode selects it automatically", () => {
+  const app = createApp();
+  const { state, requestDatasetId, runnerDatasetForNode, loadRunnerNodes, runnerCaseCount } = app;
+  const root = {
+    info: { name: "Demo" },
+    item: [
+      { name: "Linked", request: { method: "GET", url: "http://a.test/1", datasetId: "ds1" } },
+      { name: "Plain", request: { method: "GET", url: "http://a.test/2" } },
+    ],
+  };
+  state.activeCollection = { id: "col1", raw: root };
+  state.datasets = [
+    { id: "ds1", name: "Users", fields: ["name"], rows: [{ name: "Ada" }, { name: "Grace" }] },
+    { id: "ds2", name: "Orders", fields: ["id"], rows: [{ id: "1" }] },
+  ];
+  assert.equal(requestDatasetId(root.item[0]), "ds1");
+  assert.equal(requestDatasetId(root.item[1]), "");
+
+  state.runnerNodes = root.item.map((item, index) => ({ item, name: item.name, path: [item.name] }));
+  state.runnerSelected = new Set([0, 1]);
+  state.runnerRepeats = new Map();
+  state.runnerItemDatasets = new Map([[0, "ds1"]]);
+  state.runnerDatasetMode = "each";
+  assert.equal(runnerDatasetForNode(0).id, "ds1");
+  assert.equal(runnerDatasetForNode(1), null);
+  assert.equal(runnerCaseCount(), 3);
+
+  state.runnerDatasetMode = "none";
+  assert.equal(runnerDatasetForNode(0), null);
+
+  state.runnerDatasetMode = "each";
+  state.runnerCollection = { id: "col1", name: "Demo", raw: root };
+  state.runnerFolder = null;
+  loadRunnerNodes();
+  assert.equal(state.runnerItemDatasets.get(0), "ds1");
+  assert.equal(state.runnerItemDatasets.has(1), false);
+  assert.equal(runnerDatasetForNode(0).id, "ds1");
 });
 
 test("rule generate updates an existing field and keeps other fields", () => {

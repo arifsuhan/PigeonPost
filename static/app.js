@@ -2183,6 +2183,32 @@ function requestSettings(item) {
   return normalizeRequestSettings(item?.request?.settings);
 }
 
+/* Dataset linked to one request in the request editor (empty = no dataset). */
+function requestDatasetId(item) {
+  const id = item?.request?.datasetId;
+  return typeof id === "string" ? id.trim() : "";
+}
+
+function renderRequestDataset(item) {
+  const select = $("#reqDatasetSelect");
+  if (!select) return;
+  const linked = item ? requestDatasetId(item) : "";
+  select.innerHTML = datasetOptionsHtml(linked);
+  select.value = state.datasets.some((dataset) => dataset.id === linked) ? linked : "";
+}
+
+function writeRequestDataset(datasetId) {
+  if (!state.selected) return;
+  const item = state.selected;
+  item.request = item.request || {};
+  if (datasetId && state.datasets.some((dataset) => dataset.id === datasetId)) {
+    item.request.datasetId = datasetId;
+  } else {
+    delete item.request.datasetId;
+  }
+  markDirty();
+}
+
 function renderRequestSettings(item) {
   const settings = item ? requestSettings(item) : DEFAULT_REQUEST_SETTINGS;
   const timeout = $("#reqTimeout");
@@ -2862,6 +2888,7 @@ function loadRequestIntoEditor(item) {
   renderAuthEditor(item);
   renderBodyEditor(req.body);
   renderRequestSettings(item);
+  renderRequestDataset(item);
   $("#testsInput").value = getScript(item, "test");
   $("#preInput").value = getScript(item, "prerequest");
   syncBodyHighlight();
@@ -2881,6 +2908,7 @@ function clearEditor() {
   renderAuthEditor(null);
   renderBodyEditor(null);
   renderRequestSettings(null);
+  renderRequestDataset(null);
   $("#testsInput").value = "";
   $("#preInput").value = "";
   state.lastResult = null;
@@ -4079,17 +4107,61 @@ function removeHeader(headers, name) {
   }
 }
 
-function resolveRequestBody(spec, vars) {
+/* Non-blank dataset field value for a body param key, else undefined. */
+function datasetRowValue(rowVars, key) {
+  if (!rowVars || !Object.prototype.hasOwnProperty.call(rowVars, key)) return undefined;
+  const value = String(rowVars[key] ?? "");
+  return value === "" ? undefined : value;
+}
+
+/* Dataset fields replace values of matching keys in a raw body. Raw JSON keeps
+   its shape. Plain text uses the field named "body" for the whole body. */
+function applyDatasetRawBody(body, rowVars) {
+  if (!rowVars) return body;
+  let parsed;
+  let isJson = false;
+  try { parsed = JSON.parse(body); isJson = true; } catch { isJson = false; }
+  if (isJson && parsed && typeof parsed === "object") {
+    const applyToObject = (obj) => {
+      for (const [field, rawValue] of Object.entries(rowVars)) {
+        if (field.startsWith("headers_")) continue;
+        if (!Object.prototype.hasOwnProperty.call(obj, field)) continue;
+        const value = String(rawValue ?? "");
+        if (value === "") continue;
+        const old = obj[field];
+        if (typeof old === "number" && value.trim() !== "" && !Number.isNaN(Number(value))) obj[field] = Number(value);
+        else if (typeof old === "boolean" && (value === "true" || value === "false")) obj[field] = value === "true";
+        else obj[field] = value;
+      }
+    };
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (entry && typeof entry === "object" && !Array.isArray(entry)) applyToObject(entry);
+      }
+    } else {
+      applyToObject(parsed);
+    }
+    return JSON.stringify(parsed);
+  }
+  const rawOverride = datasetRowValue(rowVars, "body");
+  return rawOverride !== undefined ? rawOverride : body;
+}
+
+function resolveRequestBody(spec, vars, rowVars = null) {
   const mode = bodyModeOf(spec);
   if (mode === "raw") {
-    const body = resolveVars(spec.raw || "", vars);
+    const body = applyDatasetRawBody(resolveVars(spec.raw || "", vars), rowVars);
     return { body, bodyMode: "raw", formData: null, file: null, previewBody: body };
   }
   if (mode === "urlencoded") {
     const parts = (spec.urlencoded || [])
       .filter((field) => field && !field.disabled && field.key)
-      .map((field) =>
-        `${encodeQueryPart(resolveVars(String(field.key), vars))}=${encodeQueryPart(resolveVars(String(field.value ?? ""), vars))}`);
+      .map((field) => {
+        const key = resolveVars(String(field.key), vars);
+        const override = datasetRowValue(rowVars, key);
+        const value = override !== undefined ? override : resolveVars(String(field.value ?? ""), vars);
+        return `${encodeQueryPart(key)}=${encodeQueryPart(value)}`;
+      });
     const body = parts.join("&");
     return { body, bodyMode: "urlencoded", formData: null, file: null, previewBody: body };
   }
@@ -4108,7 +4180,9 @@ function resolveRequestBody(spec, vars) {
             data: field.data || "",
           };
         }
-        return { key, type: "text", value: resolveVars(String(field.value ?? ""), vars) };
+        const override = datasetRowValue(rowVars, key);
+        const value = override !== undefined ? override : resolveVars(String(field.value ?? ""), vars);
+        return { key, type: "text", value };
       });
     const previewBody = formData
       .map((field) => field.type === "file" ? `${field.key}=@${field.fileName}` : `${field.key}=${field.value}`)
@@ -4210,8 +4284,26 @@ function buildRequest(item, vars, opts = {}) {
 
   const headers = resolveHeaders(req.header, vars);
   url = applyAuth(effectiveAuth(item), headers, vars, url, opts);
-  const parts = resolveRequestBody(req.body, vars);
-  return finalizeRequest((req.method || "GET").toUpperCase(), url, headers, parts, requestSettings(item));
+  const parts = resolveRequestBody(req.body, vars, opts.rowVars);
+  const built = finalizeRequest((req.method || "GET").toUpperCase(), url, headers, parts, requestSettings(item));
+  /* Dataset row fields named headers_{key} replace the value of the header with that key. */
+  applyDatasetHeaders(built.headers, opts.rowVars);
+  return built;
+}
+
+function applyDatasetHeaders(headers, rowVars) {
+  if (!headers || !rowVars) return headers;
+  for (const [field, rawValue] of Object.entries(rowVars)) {
+    if (!field.startsWith("headers_")) continue;
+    const name = field.slice("headers_".length).trim().toLowerCase();
+    if (!name) continue;
+    const value = String(rawValue ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim();
+    if (!value) continue;
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === name) headers[key] = value;
+    }
+  }
+  return headers;
 }
 
 /* Build a request from a pm.sendRequest spec (string URL or object). */
@@ -4819,7 +4911,7 @@ async function executeNode(node, rowVars = null, context = null) {
   // 1. Pre-request scripts: collection -> folders -> request
   const preCode = inheritedScripts(item, "prerequest").join("\n\n");
   if (!oauthError && preCode.trim()) {
-    const descriptor = buildRequest(item, vars, { oauthToken: true });
+    const descriptor = buildRequest(item, vars, { oauthToken: true, rowVars });
     const pending = [];
     try {
       await runScript(preCode, createPm({
@@ -4848,7 +4940,7 @@ async function executeNode(node, rowVars = null, context = null) {
   }
 
   // 2. Build and send
-  const request = buildRequest(item, vars, { oauthToken: true });
+  const request = buildRequest(item, vars, { oauthToken: true, rowVars });
   const historyRequestBody = resolveBodyForHistory(item.request?.body, vars);
   let response = null;
   let error = null;
@@ -5121,11 +5213,14 @@ function runnerRepeatFor(index) {
   return Number.isFinite(times) ? Math.min(RUNNER_REPEAT_MAX, Math.max(1, Math.round(times))) : 1;
 }
 
-/* Dataset for one request: none, the shared dataset, or the request's own pick. */
+/* Dataset for one request: none, the shared dataset, or the request's own pick.
+   In "each" mode a request without an explicit pick uses its linked dataset. */
 function runnerDatasetForNode(index) {
   if (state.runnerDatasetMode === "same") return runnerDataset();
   if (state.runnerDatasetMode === "each") {
-    const id = state.runnerItemDatasets.get(index) || "";
+    const id = state.runnerItemDatasets.has(index)
+      ? state.runnerItemDatasets.get(index)
+      : requestDatasetId(state.runnerNodes[index]?.item);
     return state.datasets.find((dataset) => dataset.id === id) || null;
   }
   return null;
@@ -5358,6 +5453,13 @@ function loadRunnerNodes() {
   state.runnerSelected = new Set(nodes.map((_, index) => index));
   state.runnerRepeats = new Map();
   state.runnerItemDatasets = new Map();
+  /* Linked datasets start selected for "each" mode. */
+  nodes.forEach((node, index) => {
+    const id = requestDatasetId(node.item);
+    if (id && state.datasets.some((dataset) => dataset.id === id)) {
+      state.runnerItemDatasets.set(index, id);
+    }
+  });
   const label = $("#runnerProgressLabel");
   if (label) label.textContent = `0 / ${nodes.length}`;
   renderRunnerList();
@@ -5394,13 +5496,16 @@ function runnerDetail(result) {
 function renderRunnerList() {
   const list = $("#runnerList");
   if (!list) return;
-  const each = state.runnerDatasetMode === "each";
+      const each = state.runnerDatasetMode === "each";
   list.innerHTML = state.runnerNodes.map((node, index) => {
     const method = String(node.item.request?.method || "GET").toUpperCase();
     const folder = node.path.slice(0, -1).join(" / ");
+    const pickedDataset = state.runnerItemDatasets.has(index)
+      ? state.runnerItemDatasets.get(index)
+      : requestDatasetId(node.item);
     const datasetSelect = each
       ? `<select class="runner-item-dataset" data-index="${index}" title="Dataset for this request">` +
-        `${datasetOptionsHtml(state.runnerItemDatasets.get(index) || "")}</select>`
+        `${datasetOptionsHtml(pickedDataset || "")}</select>`
       : "";
     return `<div class="runner-item">
       <input type="checkbox" class="runner-check" id="runnerCheck${index}" data-index="${index}" ${state.runnerSelected.has(index) ? "checked" : ""} />
@@ -5437,8 +5542,7 @@ function renderRunnerList() {
   list.querySelectorAll(".runner-item-dataset").forEach((select) => {
     select.addEventListener("change", () => {
       const index = Number(select.dataset.index);
-      if (select.value) state.runnerItemDatasets.set(index, select.value);
-      else state.runnerItemDatasets.delete(index);
+      state.runnerItemDatasets.set(index, select.value);
       updateRunnerFooter();
     });
   });
@@ -7097,6 +7201,7 @@ async function loadTestData() {
   renderDatasetList();
   renderMatrixList();
   populateMatrixSelects();
+  renderRequestDataset(state.selected);
 }
 
 function renderDatasetList() {
@@ -9021,6 +9126,9 @@ function wireEditor() {
   });
   $("#reqSendCookies").addEventListener("change", () => {
     writeRequestSettings({ sendCookies: $("#reqSendCookies").checked });
+  });
+  $("#reqDatasetSelect")?.addEventListener("change", (event) => {
+    writeRequestDataset(event.target.value);
   });
   $("#refreshCookiesBtn").addEventListener("click", () => loadCookies());
   $("#clearCookiesBtn").addEventListener("click", clearCookies);

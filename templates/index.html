@@ -117,6 +117,7 @@
           <button class="tab" data-tab="body">Body</button>
           <button class="tab" data-tab="tests">Tests</button>
           <button class="tab" data-tab="prerequest">Pre-request</button>
+          <button class="tab" data-tab="dataset">Dataset</button>
           <button class="tab" data-tab="settings">Settings</button>
           <button class="tab" data-tab="examples">Examples</button>
           <button class="tab" data-tab="curl">Code</button>
@@ -229,6 +230,17 @@
               <pre id="preHighlight" class="code-highlight" aria-hidden="true"></pre>
               <textarea id="preInput" class="code" spellcheck="false" placeholder="// runs before the request"></textarea>
             </div>
+          </div>
+
+          <div class="tab-panel" data-panel="dataset">
+            <p class="hint settings-hint">Link a saved test dataset to this request. Create datasets in <b>More → Test data</b>. Leave it on <b>No dataset</b> to run without data.</p>
+            <div class="request-settings">
+              <label class="field request-setting-field">
+                <span class="field-label">Dataset</span>
+                <select id="reqDatasetSelect"></select>
+              </label>
+            </div>
+            <p class="hint">During <b>Run collection</b> with <b>Dataset use = Different dataset for each request</b>, this dataset is selected for the request. A dataset field named <code>headers_{key}</code> replaces the header with the same key.</p>
           </div>
 
           <div class="tab-panel" data-panel="settings">

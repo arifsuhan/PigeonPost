@@ -141,8 +141,8 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - **Dataset use:** choose how the run uses saved datasets:
   - **No dataset** (default) — each request runs once per repeat.
   - **Same dataset for all** — pick one dataset in the **Dataset** list. Each ticked request runs once per dataset row.
-  - **Different dataset for each request** — each request row has its own dataset list. Leave a request on **No dataset** to run it once per repeat.
-  Each row field becomes a `{{field}}` variable for that request. Dataset values override environment values. A script can still set a runtime value.
+  - **Different dataset for each request** — each request row has its own dataset list. A request that has a linked dataset in its **Dataset** tab starts with that dataset selected. Leave a request on **No dataset** to run it once per repeat.
+  Each row field becomes a `{{field}}` variable for that request. Dataset values override environment values. A script can still set a runtime value. A row field with the same name as a body param replaces that value in raw JSON, form-urlencoded, form-data and plain text bodies. A row field named `headers_{key}` replaces the value of the request header with the same key. A blank field keeps the request value.
 - **Times:** each request row has a **Times** box (default 1, range 1–100). It sets how many times the request runs. With a dataset, each repeat runs all dataset rows.
 - The count line shows the number of cases when a dataset or a repeat count is used.
 - **Delay (ms)** sets the wait time between requests. The default is 250 ms. The range is 0 to 5000 ms. There is no wait before the first request or after the last one.
@@ -161,6 +161,8 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - **Export JSON**, **Export HTML** and **Export CSV** save the report on screen (the live result or the selected saved run). CSV has one row per request or case: name, case (row and repeat tags), method, URL, status, time, tests passed, tests failed, result and error. The HTML report has one collapsible block per request with all request and response details, open by default, plus **Expand all** / **Collapse all** buttons.
 
 ## 7. Test Data
+
+Link a dataset to one request in the request **Dataset** tab. The list starts on **No dataset**. In **Run collection** with **Dataset use = Different dataset for each request**, the linked dataset is selected for that request.
 
 Open **More → Test data**. A **Test data** tab opens in the open-tabs strip above the request editor. Click a request tab to go back to a request; the Test data tab stays open. Press **Open in new tab** to open Test data full screen in a new browser tab. Click **✕** in the Test data header, the tab **✕**, or press **Esc** to close the tab. Datasets are saved to `data/testdata.json` with **Save dataset**.
 
