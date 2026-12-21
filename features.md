@@ -162,16 +162,18 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 
 ## 7. Test Data
 
-Open **More → Test data**. Datasets are saved to `data/testdata.json` with **Save dataset**.
+Open **More → Test data**. A **Test data** tab opens in the open-tabs strip above the request editor. Click a request tab to go back to a request; the Test data tab stays open. Press **Open in new tab** to open Test data full screen in a new browser tab. Click **✕** in the Test data header, the tab **✕**, or press **Esc** to close the tab. Datasets are saved to `data/testdata.json` with **Save dataset**.
 
 | Mode | What it does |
 |---|---|
-| Manual | Edit the grid directly. **+ Field** adds a column, **+ Row** adds a record. |
+| Manual | Edit the grid directly. **+ Field** adds a column, **+ Row** adds a record, and ✕ in a field header removes the field. |
 | Script | Write JavaScript that returns an array of objects, then press **Generate**. It runs in the browser with plain JavaScript. |
 | Regex | Enter a pattern, flags, a field name and sample text. Each match becomes a row. |
-| Rule | Pick a field name, a generator and a row count, then press **Generate**. |
+| Rule | Pick a field name, a generator and a row count, then press **Generate**. Other fields stay. If the field name already exists, **Generate** updates its values. |
 
 **Rule generators:** email, full name, first name, username, phone, UUID, integer, decimal, boolean, date (YYYY-MM-DD), word, sentence, URL.
+
+**Fill from a request:** pick a **Collection** and then a **Request**. The fields become the request body param labels (JSON keys, or form keys). Tick **Include headers** to add one field per header, labelled `headers_{key}`. You can remove any field with ✕ and add more with **+ Field**.
 
 ## 8. Test Matrix
 

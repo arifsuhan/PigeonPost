@@ -11,9 +11,14 @@
       var saved = localStorage.getItem("mp-theme");
       var theme = saved || (window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
       document.documentElement.dataset.theme = theme;
-      if (new URLSearchParams(window.location.search).get("proxy") === "1") {
+      var params = new URLSearchParams(window.location.search);
+      if (params.get("proxy") === "1") {
         document.documentElement.classList.add("proxy-standalone");
         document.title = "Proxy – Mini Postman";
+      }
+      if (params.get("testdata") === "1") {
+        document.documentElement.classList.add("testdata-standalone");
+        document.title = "Test data – Mini Postman";
       }
     })();
   </script>
@@ -581,7 +586,10 @@
     <div class="modal-card wider">
       <div class="modal-head">
         <h3>Test data</h3>
-        <button class="icon-btn" data-close="testDataModal">✕</button>
+        <div class="ds-head-actions">
+          <button id="testDataOpenTabBtn" class="btn small ghost" type="button" title="Open Test data in a new browser tab">Open in new tab</button>
+          <button class="icon-btn" data-close="testDataModal" type="button" title="Close Test data" aria-label="Close Test data">✕</button>
+        </div>
       </div>
 
       <div class="dataset-layout">
@@ -610,8 +618,26 @@
             </label>
           </div>
 
+          <div class="ds-source">
+            <div class="modal-row three">
+              <label class="field">
+                <span class="field-label">Collection</span>
+                <select id="datasetCollection"><option value="">No collection</option></select>
+              </label>
+              <label class="field">
+                <span class="field-label">Request</span>
+                <select id="datasetRequest"><option value="">Choose a request</option></select>
+              </label>
+              <div class="field">
+                <span class="field-label">Options</span>
+                <label class="setting-check"><input id="datasetIncludeHeaders" type="checkbox" /><span>Include headers</span></label>
+              </div>
+            </div>
+            <p class="hint">Pick a request to fill fields from its body params. Header fields use the label <code>headers_{key}</code>. Remove a field with ✕, or add one with <b>+ Field</b>.</p>
+          </div>
+
           <div class="ds-config" data-ds-config="manual">
-            <p class="hint">Edit the grid below directly, or use <b>+ Field</b> / <b>+ Row</b>.</p>
+            <p class="hint">Edit the grid below directly, or use <b>+ Field</b> / <b>+ Row</b>. Remove a field with ✕ in its header.</p>
           </div>
 
           <div class="ds-config" data-ds-config="script" hidden>

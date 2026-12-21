@@ -213,12 +213,16 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 
 /* Proxy shown as a tab inside the workspace, below the open-tabs strip. */
 .workspace.proxy-tab-view,
-.workspace.split-right.proxy-tab-view {
+.workspace.split-right.proxy-tab-view,
+.workspace.testdata-tab-view,
+.workspace.split-right.testdata-tab-view {
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
 }
 .workspace.proxy-tab-view .workspace-resizer,
-.workspace.proxy-tab-view .response-pane { display: none; }
+.workspace.proxy-tab-view .response-pane,
+.workspace.testdata-tab-view .workspace-resizer,
+.workspace.testdata-tab-view .response-pane { display: none; }
 .workspace.proxy-tab-view .request-pane > *:not(.open-tabs):not(.proxy-panel) { display: none !important; }
 .workspace.proxy-tab-view .request-pane .proxy-panel {
   display: flex;
@@ -228,6 +232,33 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
   border-top: 1px solid var(--hover-border);
 }
 .workspace.proxy-tab-view .request-pane .proxy-panel[hidden] { display: none; }
+
+/* Test data shown as a tab inside the workspace, below the open-tabs strip. */
+.workspace.testdata-tab-view .request-pane > *:not(.open-tabs):not(#testDataModal) { display: none !important; }
+.workspace.testdata-tab-view .request-pane #testDataModal {
+  position: static;
+  inset: auto;
+  display: flex;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px;
+  background: transparent;
+  z-index: auto;
+  overflow: hidden;
+}
+.workspace.testdata-tab-view .request-pane #testDataModal[hidden] { display: none; }
+.workspace.testdata-tab-view .request-pane #testDataModal .modal-card {
+  width: 100%;
+  max-height: none;
+  min-height: 0;
+  flex: 1 1 auto;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  overflow-y: auto;
+}
 
 /* Proxy panel docked beside the request and response panes. */
 .layout.proxy-open {
@@ -1062,7 +1093,14 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .dataset-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dataset-item .count { color: var(--muted); font-size: 11px; flex-shrink: 0; }
 .dataset-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.ds-config .hint { margin: 0; }
+.ds-config .hint, .ds-source .hint { margin: 0; }
+.ds-head-actions { display: flex; align-items: center; gap: 6px; }
+.ds-source { display: flex; flex-direction: column; gap: 6px; }
+.ds-source .field select { width: 100%; }
+.ds-source .setting-check input { width: 14px; height: 14px; flex: 0 0 auto; }
+.df-head { display: flex; align-items: center; gap: 2px; }
+.df-head .df-name { flex: 1 1 auto; min-width: 80px; }
+.dataset-table .df-remove { flex: 0 0 auto; font-size: 11px; line-height: 1; }
 .ds-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .dataset-grid, .matrix-grid { overflow: auto; max-height: 38vh; border: 1px solid var(--border); border-radius: 8px; }
@@ -1617,6 +1655,31 @@ html.proxy-standalone .proxy-panel .proxy-card {
 }
 html.proxy-standalone #proxyModeBtn,
 html.proxy-standalone #proxyOpenTabBtn { display: none; }
+
+/* Standalone Test data browser tab: full screen, no other app screens. */
+html.testdata-standalone body { background: var(--panel); overflow: hidden; }
+html.testdata-standalone .topbar,
+html.testdata-standalone .layout { display: none; }
+html.testdata-standalone #testDataModal {
+  display: block;
+  position: fixed;
+  inset: 0;
+  background: var(--panel);
+  z-index: 1;
+  padding: 20px 24px;
+  overflow-y: auto;
+}
+html.testdata-standalone #testDataModal[hidden] { display: none; }
+html.testdata-standalone #testDataModal .modal-card {
+  width: min(1060px, 100%);
+  max-height: none;
+  margin: 0 auto;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  overflow: visible;
+}
+html.testdata-standalone #testDataOpenTabBtn { display: none; }
 
 @media (max-width: 1100px) {
   .layout.proxy-open {

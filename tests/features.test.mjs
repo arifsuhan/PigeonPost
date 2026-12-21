@@ -27,6 +27,8 @@ function createApp() {
       normalizeCollectionVars, exampleList, createExample, deleteExample,
       matrixForRun, matrixCellFor, matrixCheck, runnerCases,
       collectFolderKeys, buildReportHtml,
+      datasetBodyParamKeys, datasetHeaderKeys, datasetFieldsFromRequest,
+      mergeRuleValues,
     };
   `, context);
   return context.__mp;
@@ -223,6 +225,68 @@ test("collection folder keys include nested folders", () => {
   const { collectFolderKeys } = createApp();
   assert.deepEqual(plain(collectFolderKeys(sampleRoot().item)), ["Folder A", "Folder A/Folder B"]);
   assert.deepEqual(plain(collectFolderKeys([{ name: "Only", request: {} }])), []);
+});
+
+test("request body params and headers become dataset fields", () => {
+  const { datasetFieldsFromRequest } = createApp();
+  const jsonRequest = {
+    request: {
+      method: "POST",
+      body: { mode: "raw", raw: '{"name":"Ada","email":"ada@example.com"}' },
+      header: [
+        { key: "Content-Type", value: "application/json" },
+        { key: "Authorization", value: "Bearer t" },
+        { key: "", value: "skip" },
+      ],
+    },
+  };
+  const bodyOnly = datasetFieldsFromRequest(jsonRequest, false);
+  assert.deepEqual(plain(bodyOnly.fields), ["name", "email"]);
+  assert.deepEqual(plain(bodyOnly.rows), [{ name: "", email: "" }]);
+
+  const withHeaders = datasetFieldsFromRequest(jsonRequest, true);
+  assert.deepEqual(plain(withHeaders.fields), ["name", "email", "headers_Content-Type", "headers_Authorization"]);
+
+  const formRequest = {
+    request: {
+      body: { mode: "urlencoded", urlencoded: [{ key: "user" }, { key: "pass" }] },
+    },
+  };
+  assert.deepEqual(plain(datasetFieldsFromRequest(formRequest, false).fields), ["user", "pass"]);
+
+  const formDataRequest = {
+    request: {
+      body: { mode: "formdata", formdata: [{ key: "title" }, { key: "file", type: "file" }] },
+    },
+  };
+  assert.deepEqual(plain(datasetFieldsFromRequest(formDataRequest, false).fields), ["title", "file"]);
+
+  const rawText = { request: { body: { mode: "raw", raw: "plain text" } } };
+  assert.deepEqual(plain(datasetFieldsFromRequest(rawText, false).fields), ["body"]);
+
+  const kept = datasetFieldsFromRequest(jsonRequest, true, [
+    { name: "Grace", email: "grace@example.com" },
+  ]);
+  assert.deepEqual(plain(kept.rows), [{ name: "Grace", email: "grace@example.com", "headers_Content-Type": "", "headers_Authorization": "" }]);
+});
+
+test("rule generate updates an existing field and keeps other fields", () => {
+  const { mergeRuleValues } = createApp();
+  const rows = [
+    { name: "Grace", email: "old@example.com" },
+    { name: "Alan", email: "old2@example.com" },
+  ];
+  const updated = mergeRuleValues(["name", "email"], rows, "email", ["a@x.test", "b@x.test", "c@x.test"]);
+  assert.deepEqual(plain(updated.fields), ["name", "email"]);
+  assert.deepEqual(plain(updated.rows), [
+    { name: "Grace", email: "a@x.test" },
+    { name: "Alan", email: "b@x.test" },
+    { name: "", email: "c@x.test" },
+  ]);
+
+  const added = mergeRuleValues(["name"], [{ name: "Ada" }], "phone", ["+1-555-0100"]);
+  assert.deepEqual(plain(added.fields), ["name", "phone"]);
+  assert.deepEqual(plain(added.rows), [{ name: "Ada", phone: "+1-555-0100" }]);
 });
 
 test("exported HTML report has expand and collapse for every request", () => {

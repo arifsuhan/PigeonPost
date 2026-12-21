@@ -35,6 +35,13 @@ const state = {
   datasets: [],               // saved test datasets
   matrices: [],               // saved test matrices
   datasetDraft: null,
+  datasetCollectionRaw: null, // raw collection linked to the open dataset
+  datasetCollectionId: "",
+  datasetSourceToken: 0,
+  testData: {
+    tabOpen: false,
+    view: "request", // "request" | "tab"
+  },
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
   collectionCache: {},        // id -> raw collection (shared by tabs)
@@ -300,6 +307,15 @@ function isProxyStandalone() {
   return document.documentElement.classList.contains("proxy-standalone");
 }
 
+function isTestDataStandalone() {
+  return document.documentElement.classList.contains("testdata-standalone");
+}
+
+function testDataModalOpen() {
+  const panel = $("#testDataModal");
+  return !!(panel && !panel.hidden && state.testData.tabOpen && state.testData.view === "tab");
+}
+
 /* Close a modal from a user click. The run window stays open during a run. */
 function closeModal(id) {
   if (id === "runnerModal" && state.runnerRunning) return;
@@ -307,12 +323,16 @@ function closeModal(id) {
     closeProxyTab();
     return;
   }
+  if (id === "testDataModal") {
+    closeTestDataTab();
+    return;
+  }
   hideModal(id);
 }
 
 /* True when any modal is open. Keyboard shortcuts stay off while it is. */
 function anyModalOpen() {
-  return $$(".modal").some((modal) => !modal.hidden);
+  return $$(".modal").some((modal) => !modal.hidden && !(modal.id === "testDataModal" && modal.closest(".request-pane")));
 }
 
 async function api(path, options = {}) {
@@ -1136,16 +1156,17 @@ function renderTabs() {
   if (!strip) return;
   strip.innerHTML = "";
 
-  if (!state.tabs.length && !state.proxy.tabOpen) {
+  if (!state.tabs.length && !state.proxy.tabOpen && !state.testData.tabOpen) {
     const empty = document.createElement("span");
     empty.className = "tabs-empty";
     empty.textContent = "No open requests";
     strip.appendChild(empty);
   }
 
+  const testDataActive = state.testData.tabOpen && state.testData.view === "tab";
   for (const tab of state.tabs) {
     const el = document.createElement("div");
-    el.className = "open-tab" + (tab.id === state.activeTabId ? " active" : "");
+    el.className = "open-tab" + (tab.id === state.activeTabId && !testDataActive ? " active" : "");
     el.title = `${tab.collectionName} / ${tab.item.name || "Request"}`;
 
     const label = document.createElement("button");
@@ -1198,6 +1219,33 @@ function renderTabs() {
     strip.appendChild(el);
   }
 
+  if (state.testData.tabOpen) {
+    const el = document.createElement("div");
+    const active = state.testData.view === "tab";
+    el.className = "open-tab dataset-tab" + (active ? " active" : "");
+    el.title = "Test data";
+
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "open-tab-label";
+    label.textContent = "Test data";
+    label.addEventListener("click", () => setTestDataView());
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "open-tab-close";
+    close.innerHTML = "&#10005;";
+    close.title = "Close Test data tab";
+    close.setAttribute("aria-label", "Close Test data tab");
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeTestDataTab();
+    });
+
+    el.append(label, close);
+    strip.appendChild(el);
+  }
+
   const moreBtn = $("#tabMoreBtn");
   if (moreBtn) moreBtn.disabled = !state.tabs.length;
   const othersBtn = $("#closeOtherTabsBtn");
@@ -1235,6 +1283,10 @@ async function activateTab(id) {
   if (state.proxy.view === "proxy") {
     state.proxy.view = "request";
     applyProxyViewLayout();
+  }
+  if (state.testData.tabOpen && state.testData.view === "tab") {
+    state.testData.view = "request";
+    applyTestDataViewLayout();
   }
   state.activeTabId = tab.id;
   state.selected = tab.item;
@@ -6975,6 +7027,65 @@ function ruleValue(rule, index) {
   }
 }
 
+/* Body params of a request become dataset field labels. Raw JSON uses its keys; other raw text uses "body". */
+function datasetBodyParamKeys(requestItem) {
+  const request = requestItem?.request && typeof requestItem.request === "object" ? requestItem.request : requestItem || {};
+  const body = request.body && typeof request.body === "object" ? request.body : {};
+  const mode = body.mode || "none";
+  const keys = [];
+  const add = (key) => {
+    const name = String(key ?? "").trim();
+    if (name && !keys.includes(name)) keys.push(name);
+  };
+  if (mode === "urlencoded" || mode === "formdata") {
+    for (const field of Array.isArray(body[mode]) ? body[mode] : []) add(field?.key);
+  } else if (mode === "raw") {
+    const raw = typeof body.raw === "string" ? body.raw.trim() : "";
+    if (!raw) return keys;
+    let parsed;
+    let isJson = true;
+    try { parsed = JSON.parse(raw); } catch { isJson = false; }
+    if (isJson && parsed && typeof parsed === "object") {
+      const rows = Array.isArray(parsed)
+        ? parsed.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry))
+        : [parsed];
+      const before = keys.length;
+      for (const row of rows) for (const key of Object.keys(row)) add(key);
+      if (keys.length === before) add("body");
+    } else {
+      add("body");
+    }
+  }
+  return keys;
+}
+
+function datasetHeaderKeys(requestItem) {
+  const request = requestItem?.request && typeof requestItem.request === "object" ? requestItem.request : requestItem || {};
+  const headers = Array.isArray(request.header) ? request.header : [];
+  const keys = [];
+  for (const header of headers) {
+    const key = String(header?.key ?? "").trim();
+    if (!key) continue;
+    const label = `headers_${key}`;
+    if (!keys.includes(label)) keys.push(label);
+  }
+  return keys;
+}
+
+/* Build dataset fields and rows from a request. previousRows keeps values for fields that stay. */
+function datasetFieldsFromRequest(requestItem, includeHeaders, previousRows = null) {
+  const fields = datasetBodyParamKeys(requestItem);
+  if (includeHeaders) {
+    for (const label of datasetHeaderKeys(requestItem)) {
+      if (!fields.includes(label)) fields.push(label);
+    }
+  }
+  const rows = previousRows?.length
+    ? previousRows.map((row) => Object.fromEntries(fields.map((field) => [field, row[field] ?? ""])))
+    : [Object.fromEntries(fields.map((field) => [field, ""]))];
+  return { fields, rows };
+}
+
 async function loadTestData() {
   try {
     const data = await api("/api/testdata");
@@ -7025,10 +7136,87 @@ function selectDataset(id) {
   renderDatasetEditor();
 }
 
-function openTestData() {
+function applyTestDataViewLayout() {
+  const panel = $("#testDataModal");
+  if (!panel) return;
+  if (isTestDataStandalone()) {
+    if (panel.parentElement !== document.body) document.body.appendChild(panel);
+    panel.hidden = false;
+    return;
+  }
+  const view = state.testData.tabOpen ? state.testData.view : "request";
+  const workspace = $(".workspace");
+  const requestPane = $(".request-pane");
+  const openTabs = $(".open-tabs");
+  if (workspace) workspace.classList.toggle("testdata-tab-view", view === "tab");
+  panel.hidden = view !== "tab";
+  if (view === "tab" && requestPane && openTabs) {
+    if (panel.parentElement !== requestPane || panel.previousElementSibling !== openTabs) {
+      requestPane.insertBefore(panel, openTabs.nextSibling);
+    }
+  } else if (panel.parentElement !== document.body) {
+    document.body.appendChild(panel);
+  }
+}
+
+function renderTestDataView() {
+  applyTestDataViewLayout();
+  if (!isTestDataStandalone()) renderTabs();
+}
+
+function setTestDataView() {
+  if (!state.testData.tabOpen) return;
+  state.testData.view = "tab";
+  if (state.proxy.tabOpen && state.proxy.view === "proxy") {
+    state.proxy.view = "request";
+    applyProxyViewLayout();
+  }
+  renderTestDataView();
+}
+
+function closeTestDataTab() {
+  const td = state.testData;
+  td.tabOpen = false;
+  td.view = "request";
+  if (isTestDataStandalone()) {
+    hideModal("testDataModal");
+    window.close();
+    setTimeout(() => {
+      if (!window.closed) window.location.href = window.location.pathname;
+    }, 150);
+    return;
+  }
+  applyTestDataViewLayout();
+  renderTabs();
+}
+
+function openTestDataWindow() {
+  const url = new URL(window.location.href);
+  url.searchParams.delete("proxy");
+  url.searchParams.set("testdata", "1");
+  const tab = window.open(url.toString(), "_blank");
+  if (!tab) {
+    toast("The browser blocked the new tab. Allow pop-ups for this site.", true);
+    return;
+  }
+  if (!isTestDataStandalone()) closeTestDataTab();
+}
+
+async function openTestData() {
+  if (state.testData.tabOpen && state.datasetDraft) {
+    setTestDataView();
+    return;
+  }
+  if (!state.datasets.length) await loadTestData();
   if (state.datasets.length) selectDataset(state.datasets[0].id);
   else newDataset();
-  showModal("testDataModal");
+  state.testData.tabOpen = true;
+  state.testData.view = "tab";
+  if (state.proxy.tabOpen && state.proxy.view === "proxy") {
+    state.proxy.view = "request";
+    applyProxyViewLayout();
+  }
+  renderTestDataView();
 }
 
 function syncDatasetConfigVisibility() {
@@ -7052,10 +7240,133 @@ function renderDatasetEditor() {
   $("#datasetRuleField").value = config.ruleField ?? "email";
   $("#datasetRule").value = config.rule ?? "email";
   $("#datasetRuleCount").value = String(config.count ?? 5);
+  $("#datasetIncludeHeaders").checked = Boolean(config.includeHeaders);
   $("#deleteDatasetBtn").hidden = !draft.id;
   syncDatasetConfigVisibility();
+  populateDatasetSource();
   renderDatasetGrid();
   renderDatasetList();
+}
+
+function populateDatasetSource() {
+  const select = $("#datasetCollection");
+  const draft = state.datasetDraft;
+  if (!select || !draft) return;
+  draft.config = draft.config || {};
+  const savedId = draft.config.collectionId || "";
+  const collectionId = state.collections.some((col) => col.id === savedId) ? savedId : "";
+  select.innerHTML = '<option value="">No collection</option>';
+  for (const col of state.collections) {
+    const option = document.createElement("option");
+    option.value = col.id;
+    option.textContent = `${col.name} (${col.requestCount ?? 0})`;
+    select.appendChild(option);
+  }
+  select.value = collectionId;
+  if (collectionId && state.datasetCollectionId === collectionId && state.datasetCollectionRaw) {
+    renderDatasetRequestSelect();
+  } else if (collectionId) {
+    loadDatasetCollection(collectionId);
+  } else {
+    state.datasetSourceToken += 1;
+    state.datasetCollectionId = "";
+    state.datasetCollectionRaw = null;
+    renderDatasetRequestSelect();
+  }
+}
+
+async function loadDatasetCollection(id) {
+  const token = ++state.datasetSourceToken;
+  state.datasetCollectionId = id || "";
+  state.datasetCollectionRaw = null;
+  if (!id) { renderDatasetRequestSelect(); return; }
+  try {
+    const raw = await collectionRaw(id);
+    if (token !== state.datasetSourceToken) return;
+    state.datasetCollectionRaw = raw;
+  } catch (err) {
+    if (token !== state.datasetSourceToken) return;
+    toast(err.message, true);
+  }
+  renderDatasetRequestSelect();
+}
+
+function renderDatasetRequestSelect() {
+  const select = $("#datasetRequest");
+  const draft = state.datasetDraft;
+  if (!select || !draft) return;
+  const wanted = draft.config?.requestKey || "";
+  const requests = flattenRequests(state.datasetCollectionRaw?.item || []);
+  select.innerHTML = '<option value="">Choose a request</option>';
+  for (const node of requests) {
+    const option = document.createElement("option");
+    option.value = node.path.join(" / ");
+    option.textContent = node.path.join(" / ");
+    select.appendChild(option);
+  }
+  select.value = requests.some((node) => node.path.join(" / ") === wanted) ? wanted : "";
+}
+
+function changeDatasetCollection() {
+  if (!state.datasetDraft) return;
+  const id = $("#datasetCollection")?.value || "";
+  state.datasetDraft.config = { ...(state.datasetDraft.config || {}), collectionId: id, requestKey: "" };
+  loadDatasetCollection(id);
+}
+
+function applyDatasetRequest() {
+  const draft = collectDatasetDraft();
+  if (!draft) return;
+  const key = $("#datasetRequest")?.value || "";
+  const includeHeaders = Boolean($("#datasetIncludeHeaders")?.checked);
+  draft.config = { ...draft.config, requestKey: key, includeHeaders };
+  if (!key) {
+    state.datasetDraft = draft;
+    renderDatasetEditor();
+    return;
+  }
+  const node = flattenRequests(state.datasetCollectionRaw?.item || []).find((entry) => entry.path.join(" / ") === key);
+  if (!node) {
+    state.datasetDraft = draft;
+    toast("Request not found", true);
+    return;
+  }
+  const built = datasetFieldsFromRequest(node.item, includeHeaders, null);
+  if (!built.fields.length) {
+    state.datasetDraft = draft;
+    renderDatasetEditor();
+    toast("No body params found for this request. Add fields by hand.", true);
+    return;
+  }
+  draft.fields = built.fields;
+  draft.rows = built.rows;
+  state.datasetDraft = draft;
+  renderDatasetEditor();
+  toast(`Filled ${built.fields.length} field${built.fields.length === 1 ? "" : "s"} from ${node.name}`);
+}
+
+function applyDatasetHeadersToggle() {
+  const draft = collectDatasetDraft();
+  if (!draft) return;
+  const key = $("#datasetRequest")?.value || "";
+  const includeHeaders = Boolean($("#datasetIncludeHeaders")?.checked);
+  draft.config = { ...draft.config, includeHeaders, requestKey: key };
+  const node = key
+    ? flattenRequests(state.datasetCollectionRaw?.item || []).find((entry) => entry.path.join(" / ") === key)
+    : null;
+  if (!node) {
+    state.datasetDraft = draft;
+    return;
+  }
+  const built = datasetFieldsFromRequest(node.item, includeHeaders, draft.rows.length ? draft.rows : null);
+  if (!built.fields.length) {
+    state.datasetDraft = draft;
+    return;
+  }
+  draft.fields = built.fields;
+  draft.rows = built.rows;
+  state.datasetDraft = draft;
+  renderDatasetEditor();
 }
 
 function renderDatasetGrid() {
@@ -7075,13 +7386,23 @@ function renderDatasetGrid() {
 
   draft.fields.forEach((field, index) => {
     const th = document.createElement("th");
+    const head = document.createElement("div");
+    head.className = "df-head";
     const input = document.createElement("input");
     input.className = "df-name";
     input.value = field;
     input.spellcheck = false;
     input.title = "Field name";
     input.addEventListener("change", () => renameDatasetField(index));
-    th.appendChild(input);
+    head.appendChild(input);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove df-remove";
+    remove.title = "Remove field";
+    remove.innerHTML = "&#10005;";
+    remove.addEventListener("click", () => removeDatasetField(index));
+    head.appendChild(remove);
+    th.appendChild(head);
     headRow.appendChild(th);
   });
   const actionsHead = document.createElement("th");
@@ -7162,6 +7483,9 @@ function renameDatasetField(index) {
 
 function collectDatasetConfig() {
   return {
+    collectionId: $("#datasetCollection")?.value || "",
+    requestKey: $("#datasetRequest")?.value || "",
+    includeHeaders: Boolean($("#datasetIncludeHeaders")?.checked),
     script: $("#datasetScript").value,
     pattern: $("#datasetRegex").value,
     flags: $("#datasetRegexFlags").value || "g",
@@ -7185,6 +7509,20 @@ function collectDatasetDraft() {
     fields: grid.fields.length ? grid.fields : draft.fields,
     rows: grid.fields.length ? grid.rows : draft.rows,
   };
+}
+
+/* Add a Rule field or update its values. Other fields and their rows stay. */
+function mergeRuleValues(fields, rows, field, values) {
+  const name = String(field ?? "").trim() || "value";
+  const nextFields = fields.includes(name) ? fields.slice() : [...fields, name];
+  const nextRows = rows.map((row) => Object.fromEntries(nextFields.map((key) => [key, row?.[key] ?? ""])));
+  while (nextRows.length < values.length) {
+    nextRows.push(Object.fromEntries(nextFields.map((key) => [key, ""])));
+  }
+  values.forEach((value, index) => {
+    if (nextRows[index]) nextRows[index][name] = value;
+  });
+  return { fields: nextFields, rows: nextRows };
 }
 
 async function generateDatasetValues() {
@@ -7224,9 +7562,10 @@ async function generateDatasetValues() {
       draft.rows = rows;
     } else if (draft.mode === "rule") {
       const count = Math.min(Math.max(Number(draft.config.count) || 1, 1), 500);
-      const field = draft.config.ruleField;
-      draft.fields = [field];
-      draft.rows = Array.from({ length: count }, (_, index) => ({ [field]: ruleValue(draft.config.rule, index) }));
+      const values = Array.from({ length: count }, (_, index) => ruleValue(draft.config.rule, index));
+      const merged = mergeRuleValues(draft.fields, draft.rows, draft.config.ruleField, values);
+      draft.fields = merged.fields;
+      draft.rows = merged.rows;
     } else if (!draft.rows.length) {
       draft.rows = [Object.fromEntries(draft.fields.map((field) => [field, ""]))];
     }
@@ -7248,6 +7587,21 @@ function addDatasetField() {
   draft.rows = draft.rows.length
     ? draft.rows.map((row) => ({ ...row, [name]: "" }))
     : [Object.fromEntries(draft.fields.map((field) => [field, ""]))];
+  state.datasetDraft = draft;
+  renderDatasetEditor();
+}
+
+function removeDatasetField(index) {
+  const draft = collectDatasetDraft();
+  if (!draft) return;
+  if (draft.fields.length <= 1) { toast("A dataset needs at least one field", true); return; }
+  const removed = draft.fields[index];
+  draft.fields = draft.fields.filter((_, fieldIndex) => fieldIndex !== index);
+  draft.rows = draft.rows.map((row) => {
+    const next = { ...row };
+    delete next[removed];
+    return next;
+  });
   state.datasetDraft = draft;
   renderDatasetEditor();
 }
@@ -8339,6 +8693,10 @@ async function openProxy() {
   state.proxy.tabOpen = true;
   state.proxy.open = true;
   state.proxy.view = "proxy";
+  if (state.testData.tabOpen && state.testData.view === "tab") {
+    state.testData.view = "request";
+    applyTestDataViewLayout();
+  }
   state.proxy.pendingKey = "";
   state.proxy.pendingDraft = null;
   state.proxy.editorKey = "";
@@ -9170,8 +9528,12 @@ function wireSidebarResize() {
 function wireShortcuts() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && anyModalOpen()) {
-      const open = $$(".modal").filter((modal) => !modal.hidden).pop();
+      const open = $$(".modal").filter((modal) => !modal.hidden && !(modal.id === "testDataModal" && modal.closest(".request-pane"))).pop();
       if (open) closeModal(open.id);
+      return;
+    }
+    if (event.key === "Escape" && testDataModalOpen()) {
+      closeModal("testDataModal");
       return;
     }
     if (event.key === "Escape" && proxyModalOpen()) {
@@ -9321,6 +9683,7 @@ function init() {
   $("#sidebarToggleBtn").addEventListener("click", toggleSidebar);
   $("#shortcutsBtn").addEventListener("click", () => showModal("shortcutsModal"));
   $("#testDataBtn").addEventListener("click", openTestData);
+  $("#testDataOpenTabBtn")?.addEventListener("click", openTestDataWindow);
   $("#testMatrixBtn").addEventListener("click", openTestMatrix);
   $("#historyBtn").addEventListener("click", openHistory);
   $("#diffMoreBtn").addEventListener("click", openDiffFromMore);
@@ -9353,6 +9716,9 @@ function init() {
   $("#generateDatasetBtn").addEventListener("click", generateDatasetValues);
   $("#addDatasetFieldBtn").addEventListener("click", addDatasetField);
   $("#addDatasetRowBtn").addEventListener("click", addDatasetRow);
+  $("#datasetCollection").addEventListener("change", changeDatasetCollection);
+  $("#datasetRequest").addEventListener("change", applyDatasetRequest);
+  $("#datasetIncludeHeaders").addEventListener("change", applyDatasetHeadersToggle);
   $("#saveDatasetBtn").addEventListener("click", saveDataset);
   $("#deleteDatasetBtn").addEventListener("click", deleteDataset);
 
@@ -9392,9 +9758,17 @@ function init() {
   });
   $$(".modal").forEach((modal) => {
     modal.addEventListener("click", (event) => {
-      if (event.target === modal) closeModal(modal.id);
+      if (event.target === modal && modal.id !== "testDataModal") closeModal(modal.id);
     });
   });
+
+  if (isTestDataStandalone()) {
+    loadCollections()
+      .then(() => loadTestData())
+      .then(() => openTestData())
+      .catch((err) => toast(err.message, true));
+    return;
+  }
 
   if (isProxyStandalone()) {
     openProxy();
