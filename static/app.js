@@ -14,6 +14,99 @@ const MERMAID_DEFAULT_SOURCE = [
   "  C -- No --> E[Fix request]",
 ].join("\n");
 const TEST_MATRIX_LAYOUT_KEY = "mp-testmatrix-layout";
+const TEST_MATRIX_SAVED_KEY = "mp-testmatrix-saved";
+const SETTINGS_KEY = "mp-settings";
+const SETTINGS_FEATURE_DEFS = [
+  { id: "run", label: "Run collection", selectors: ["#runCollectionBtn", "#moreRunBtn"] },
+  { id: "testdata", label: "Test data", selectors: ["#testDataBtn"] },
+  { id: "testflow", label: "Test Flow", selectors: ["#testFlowBtn"] },
+  { id: "testmatrix", label: "Test Matrix", selectors: ["#testMatrixBtn"] },
+  { id: "history", label: "History", selectors: ["#historyBtn"] },
+  { id: "diff", label: "Check Diff", selectors: ["#diffMoreBtn"] },
+  { id: "proxy", label: "Proxy", selectors: ["#proxyBtn"] },
+  { id: "export", label: "Export", selectors: ["#exportBtn"] },
+  { id: "shortcuts", label: "Keyboard shortcuts", selectors: ["#shortcutsBtn"] },
+  { id: "chat", label: "AI chat when no request is open", selectors: ["#chatPane"] },
+];
+
+function defaultSettings() {
+  return {
+    defaults: {
+      responseTab: "body",
+      responseView: "pretty",
+      responseSide: "bottom",
+    },
+    features: {
+      run: true, testdata: true, testflow: true, testmatrix: true, history: true,
+      diff: true, proxy: true, export: true, shortcuts: true, chat: true,
+    },
+    llmUi: {
+      source: "cloud",
+      cloudProvider: "claude",
+      localProvider: "ollama",
+      localMode: "connect",
+    },
+    llm: {
+      ollama: { baseUrl: "http://127.0.0.1:11434", cliCommand: "ollama serve", model: "", connected: false, models: [] },
+      llamacpp: { baseUrl: "http://127.0.0.1:8080", cliCommand: "llama-server -m /models/model.gguf", model: "", connected: false, models: [] },
+      claude: { baseUrl: "https://api.anthropic.com", apiKey: "", model: "claude-sonnet-4-5", connected: false, models: [] },
+      gemini: { baseUrl: "https://generativelanguage.googleapis.com", apiKey: "", model: "gemini-2.5-flash", connected: false, models: [] },
+    },
+  };
+}
+
+function loadStoredSettings() {
+  const base = defaultSettings();
+  let stored = null;
+  try {
+    if (typeof localStorage !== "undefined") {
+      stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    }
+  } catch { stored = null; }
+  const hasStored = !!stored && typeof stored === "object";
+  if (hasStored) {
+    const defaults = stored.defaults || {};
+    if (["body", "headers", "tests", "logs"].includes(defaults.responseTab)) base.defaults.responseTab = defaults.responseTab;
+    if (["pretty", "raw"].includes(defaults.responseView)) base.defaults.responseView = defaults.responseView;
+    if (["bottom", "right"].includes(defaults.responseSide)) base.defaults.responseSide = defaults.responseSide;
+    for (const def of SETTINGS_FEATURE_DEFS) {
+      const value = stored.features?.[def.id];
+      if (typeof value === "boolean") base.features[def.id] = value;
+    }
+    const ui = stored.llmUi || {};
+    if (["cloud", "local"].includes(ui.source)) base.llmUi.source = ui.source;
+    if (["claude", "gemini"].includes(ui.cloudProvider)) base.llmUi.cloudProvider = ui.cloudProvider;
+    if (["ollama", "llamacpp"].includes(ui.localProvider)) base.llmUi.localProvider = ui.localProvider;
+    if (["connect", "server"].includes(ui.localMode)) base.llmUi.localMode = ui.localMode;
+    for (const provider of Object.keys(base.llm)) {
+      const saved = stored.llm?.[provider];
+      if (!saved || typeof saved !== "object") continue;
+      for (const key of Object.keys(base.llm[provider])) {
+        if (key === "connected") {
+          if (typeof saved.connected === "boolean") base.llm[provider].connected = saved.connected;
+        } else if (key === "models") {
+          if (Array.isArray(saved.models)) base.llm[provider].models = saved.models.map(String);
+        } else if (typeof saved[key] === "string") {
+          base.llm[provider][key] = saved[key];
+        }
+      }
+    }
+  }
+  if (!hasStored) {
+    try {
+      if (typeof localStorage !== "undefined" && localStorage.getItem("mp-response-side") === "right") {
+        base.defaults.responseSide = "right";
+      }
+    } catch { /* storage unavailable */ }
+  }
+  return base;
+}
+
+function saveSettings() {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings));
+  } catch { /* storage unavailable */ }
+}
 
 /* ------------------------------------------------------------------ */
 /* State                                                              */
@@ -59,6 +152,9 @@ const state = {
     view: "request", // "request" | "tab"
     layout: "side", // "side" | "bottom"
     source: MERMAID_DEFAULT_SOURCE,
+    renderedSource: "",
+    savedId: null,
+    tableMode: "matrix", // "matrix" | "e2e"
   },
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
@@ -85,6 +181,8 @@ const state = {
   scopeTarget: null,          // collection or folder being edited in scopeModal
   scopeTargetIsCollection: false, // show the collection variables rows
   scopeDraft: null,           // { auth, event, variable } draft for that scope
+  settings: loadStoredSettings(),
+  chat: { messages: [], running: false, controller: null },
   responseRaw: false,         // response Body shows the exact text
   responseSearch: "",         // response Body search text
   responseMatchIndex: 0,      // current search match
@@ -1360,6 +1458,7 @@ function renderTabs() {
   if (allBtn) allBtn.disabled = !state.tabs.length;
 
   scrollActiveTabIntoView();
+  renderChatVisibility();
 }
 
 async function openTab(item) {
@@ -6112,7 +6211,7 @@ function responseBodyText(result = state.lastResult) {
 }
 
 function resetResponseTools() {
-  state.responseRaw = false;
+  state.responseRaw = state.settings?.defaults?.responseView === "raw";
   state.responseSearch = "";
   state.responseMatchIndex = 0;
   state.responseMatches = 0;
@@ -6262,7 +6361,8 @@ function renderResult(result) {
   $("#testResults").innerHTML = renderTestList(result.tests);
   $("#consoleLogs").textContent = result.logs.length ? result.logs.join("\n") : "(no logs)";
 
-  activateResponseTab(result.tests.length ? "tests" : "body");
+  const savedTab = state.settings?.defaults?.responseTab;
+  activateResponseTab(["body", "headers", "tests", "logs"].includes(savedTab) ? savedTab : "body");
   $("#exportReportBtn").disabled = false;
   updateSaveExampleButton();
 }
@@ -8302,6 +8402,621 @@ async function deleteMatrix() {
 let mermaidRenderSeq = 0;
 let mermaidRenderTimer = null;
 
+const MERMAID_FLOW_ARROW = String.raw`(?:<-->|<==>|<?-{2,}>|<?={2,}>|<?-\.-+>|-{3,}|={3,}|-\.-|~{3,}|-{2,}[ox]|[ox]-{2,}|x-{2,}|-{2,}|={2,})`;
+const MERMAID_FLOW_EDGE_RE = new RegExp(
+  [
+    MERMAID_FLOW_ARROW + String.raw`\s*\|([^|]*)\|\s*`,
+    String.raw`<?(?:-{2,}|={2,}|-\.)\s+([^\n]*?)\s+(?:-{2,}>|={2,}>|\.-+>|-{2,}[ox]|={2,}[ox]|[ox]-{2,}|x-{2,}|\.-|~{3,})\s*`,
+    MERMAID_FLOW_ARROW + String.raw`\s*`,
+  ].join("|"),
+  "g",
+);
+const MERMAID_FLOW_SHAPES = [
+  [/^\(\(\((.*)\)\)\)$/s, "Double circle"],
+  [/^\(\((.*)\)\)$/s, "Circle"],
+  [/^\[\((.*)\)\]$/s, "Cylinder"],
+  [/^\[\[(.*)\]\]$/s, "Subroutine"],
+  [/^\[\/(.*)\/\]$/s, "Parallelogram"],
+  [/^\[\\(.*)\\\]$/s, "Parallelogram"],
+  [/^\[\/(.*)\\\]$/s, "Trapezoid"],
+  [/^\[\\(.*)\/\]$/s, "Trapezoid"],
+  [/^\[(.*)\]$/s, "Rectangle"],
+  [/^\((.*)\)$/s, "Rounded"],
+  [/^\{\{(.*)\}\}$/s, "Hexagon"],
+  [/^\{(.*)\}$/s, "Decision"],
+  [/^>(.*)\]$/s, "Asymmetric"],
+];
+
+function mermaidCleanText(text) {
+  let s = String(text ?? "").trim();
+  s = s.replace(/^"(.*)"$/s, "$1").replace(/^'(.*)'$/s, "$1");
+  s = s.replace(/<br\s*\/?>/gi, " ");
+  s = s.replace(/<[^>]*>/g, "");
+  s = s.replace(/#(\w+);/g, (match, name) => {
+    const map = { quot: '"', amp: "&", lt: "<", gt: ">", nbsp: " " };
+    return Object.prototype.hasOwnProperty.call(map, name) ? map[name] : match;
+  });
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function splitMermaidTopLevel(text, sep) {
+  const out = [];
+  let depth = 0;
+  let quote = "";
+  let cur = "";
+  for (const ch of String(text ?? "")) {
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if ("([{".includes(ch)) depth += 1;
+    else if (")}]".includes(ch)) depth = Math.max(0, depth - 1);
+    if (ch === sep && depth === 0) {
+      out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+function mermaidSourceLines(source) {
+  const raw = String(source ?? "").replace(/\r\n/g, "\n").split("\n");
+  let start = 0;
+  while (start < raw.length && !raw[start].trim()) start += 1;
+  if (raw[start] && raw[start].trim() === "---") {
+    let end = start + 1;
+    while (end < raw.length && raw[end].trim() !== "---") end += 1;
+    if (end < raw.length) start = end + 1;
+  }
+  return raw.slice(start);
+}
+
+function parseMermaidFlowNodeToken(text) {
+  let t = String(text ?? "").trim();
+  if (!t) return null;
+  t = t.replace(/:::[\w-]+\s*$/, "").trim();
+  const idMatch = t.match(/^([\p{L}\p{N}_@.-]+)/u);
+  if (!idMatch) return null;
+  const id = idMatch[1];
+  const rest = t.slice(id.length).trim();
+  if (rest.startsWith("@{") && rest.endsWith("}")) {
+    const inner = rest.slice(2, -1);
+    const labelMatch = inner.match(/label\s*:\s*("([^"]*)"|'([^']*)'|[^,}]+)/i);
+    const shapeMatch = inner.match(/shape\s*:\s*([\w-]+)/i);
+    const label = labelMatch ? mermaidCleanText(labelMatch[2] ?? labelMatch[3] ?? labelMatch[1]) : id;
+    return { id, label: label || id, shape: shapeMatch ? shapeMatch[1] : "Default" };
+  }
+  if (rest) {
+    for (const [re, shape] of MERMAID_FLOW_SHAPES) {
+      const m = rest.match(re);
+      if (m) return { id, label: mermaidCleanText(m[1]) || id, shape };
+    }
+  }
+  return { id, label: id, shape: "Default" };
+}
+
+function parseMermaidFlow(lines) {
+  const nodes = new Map();
+  const edges = [];
+  const addNode = (raw) => {
+    const node = parseMermaidFlowNodeToken(raw);
+    if (!node) return null;
+    const prev = nodes.get(node.id);
+    if (!prev) {
+      nodes.set(node.id, { ...node });
+    } else {
+      if (node.label && node.label !== node.id) prev.label = node.label;
+      if (node.shape !== "Default") prev.shape = node.shape;
+    }
+    return node;
+  };
+  const parseList = (text) => splitMermaidTopLevel(text, "&").map(addNode).filter(Boolean);
+  for (const line of lines) {
+    for (const statement of splitMermaidTopLevel(line, ";")) {
+      const stmt = statement.trim();
+      if (!stmt) continue;
+      if (/^(%%|flowchart\b|graph\b|subgraph\b|end\b|classDef\b|class\b|style\b|linkStyle\b|click\b|direction\b|accTitle\b|accDescr\b)/i.test(stmt)) continue;
+      MERMAID_FLOW_EDGE_RE.lastIndex = 0;
+      const parts = [];
+      const labels = [];
+      let last = 0;
+      let m;
+      while ((m = MERMAID_FLOW_EDGE_RE.exec(stmt))) {
+        if (m[0].length === 0) {
+          MERMAID_FLOW_EDGE_RE.lastIndex += 1;
+          continue;
+        }
+        parts.push(stmt.slice(last, m.index).trim());
+        labels.push((m[1] ?? m[2] ?? "").trim());
+        last = MERMAID_FLOW_EDGE_RE.lastIndex;
+      }
+      parts.push(stmt.slice(last).trim());
+      if (parts.length === 1) {
+        for (const piece of splitMermaidTopLevel(parts[0], "&")) addNode(piece);
+        continue;
+      }
+      const lists = parts.map(parseList);
+      for (let i = 0; i < lists.length - 1; i += 1) {
+        for (const from of lists[i]) {
+          for (const to of lists[i + 1]) {
+            edges.push([from.id, to.id, mermaidCleanText(labels[i] || "")]);
+          }
+        }
+      }
+    }
+  }
+  const tables = [];
+  if (nodes.size) {
+    tables.push({
+      title: "Nodes",
+      columns: ["ID", "Label", "Shape"],
+      rows: [...nodes.values()].map((n) => [n.id, n.label, n.shape]),
+    });
+  }
+  if (edges.length) {
+    tables.push({ title: "Connections", columns: ["From", "To", "Label"], rows: edges });
+  }
+  return tables;
+}
+
+const MERMAID_ID_PALETTE = [
+  "#1d4ed8", "#be185d", "#15803d", "#b45309", "#6d28d9",
+  "#0e7490", "#b91c1c", "#4d7c0f", "#a21caf", "#0369a1",
+];
+
+function mermaidColorMap(ids) {
+  const map = {};
+  let index = 0;
+  for (const id of ids) {
+    if (!id || Object.prototype.hasOwnProperty.call(map, id)) continue;
+    map[id] = MERMAID_ID_PALETTE[index % MERMAID_ID_PALETTE.length];
+    index += 1;
+  }
+  return map;
+}
+
+function parseMermaidSequenceEntries(lines) {
+  const participants = new Map();
+  const entries = [];
+  const notes = [];
+  const addParticipant = (id, alias) => {
+    const key = String(id ?? "").trim();
+    if (!key) return;
+    const prev = participants.get(key);
+    const label = alias ? mermaidCleanText(alias) : (prev ? prev.label : key);
+    participants.set(key, { id: key, label: label || key });
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%") || /^sequenceDiagram\b/i.test(line)) continue;
+    let m = line.match(/^(?:create\s+)?(?:participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$/i);
+    if (m) {
+      addParticipant(m[1].trim(), m[2]);
+      continue;
+    }
+    m = line.match(/^note\s+(?:over|left of|right of)\s+([^:]+):\s*(.*)$/i);
+    if (m) {
+      notes.push([m[1].split(",").map((s) => s.trim()).join(", "), mermaidCleanText(m[2])]);
+      continue;
+    }
+    if (/^(?:loop|alt|else|opt|par|and|end|rect|activate|deactivate|autonumber|critical|break|box|destroy)\b/i.test(line)) continue;
+    m = line.match(/^([\p{L}\p{N}_@.]+)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*([+-]?)([\p{L}\p{N}_@.]+)\s*:\s*(.*)$/u);
+    if (m) {
+      addParticipant(m[1]);
+      addParticipant(m[4]);
+      entries.push({
+        from: m[1],
+        to: m[4],
+        arrow: m[2],
+        activation: m[3] || "",
+        text: mermaidCleanText(m[5]),
+      });
+    }
+  }
+  return { participants, entries, notes };
+}
+
+function parseMermaidSequence(lines) {
+  const { participants, entries, notes } = parseMermaidSequenceEntries(lines);
+  const messages = entries.map((entry, index) => [String(index + 1), entry.from, entry.to, entry.text]);
+  const colors = mermaidColorMap([...participants.keys()]);
+  const tables = [];
+  if (participants.size) {
+    tables.push({
+      title: "Participants",
+      columns: ["ID", "Label"],
+      rows: [...participants.values()].map((p) => [p.id, p.label]),
+      idColumns: [0],
+      colors,
+    });
+  }
+  if (messages.length) {
+    tables.push({ title: "Messages", columns: ["#", "From", "To", "Message"], rows: messages, idColumns: [1, 2], colors });
+  }
+  if (notes.length) {
+    tables.push({ title: "Notes", columns: ["Who", "Note"], rows: notes, idColumns: [0], colors });
+  }
+  return tables;
+}
+
+/* Round-trip chains: a call from X that returns to X closes one trace row. */
+function buildMermaidRoundTrips(entries) {
+  const chains = [];
+  let current = null;
+  for (const entry of entries) {
+    if (!current) {
+      current = { start: entry.from, entries: [] };
+      chains.push(current);
+    }
+    current.entries.push(entry);
+    if (current.entries.length >= 2 && entry.to === current.start) current = null;
+  }
+  return chains;
+}
+
+function buildMermaidE2ETrace(source) {
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  if (!/^sequencediagram\b/i.test(first.toLowerCase())) return [];
+  const { participants, entries } = parseMermaidSequenceEntries(lines);
+  const chains = buildMermaidRoundTrips(entries);
+  if (!chains.length) return [];
+  const ids = [...participants.keys()];
+  if (!ids.length) return [];
+  const colors = mermaidColorMap(ids);
+  const rows = chains.map((chain) => ids.map((id) => {
+    const sent = chain.entries
+      .filter((entry) => entry.from === id)
+      .map((entry) => (entry.text ? `→ ${entry.to}: ${entry.text}` : `→ ${entry.to}`));
+    return sent.length ? sent.join("\n") : "—";
+  }));
+  return [{
+    title: "E2E Trace",
+    columns: ids,
+    rows,
+    headerColors: ids.map((id) => colors[id]),
+    colors,
+    multiline: true,
+  }];
+}
+
+function parseMermaidClass(lines) {
+  const classes = new Map();
+  const relations = [];
+  const members = [];
+  let current = null;
+  const addClass = (name, label) => {
+    const key = String(name ?? "").trim();
+    if (!key) return;
+    const prev = classes.get(key);
+    const nextLabel = label ? mermaidCleanText(label) : (prev ? prev.label : key);
+    classes.set(key, { name: key, label: nextLabel || key });
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%") || /^classDiagram\b/i.test(line)) continue;
+    if (/^(?:direction|namespace|note|click|link|style|cssClass|classDef)\b/i.test(line)) continue;
+    if (line === "}" || line.startsWith("}")) {
+      current = null;
+      continue;
+    }
+    if (current) {
+      members.push([current, line]);
+      continue;
+    }
+    let m = line.match(/^class\s+([\p{L}\p{N}_~.-]+)\s*(?:\[\s*"?([^"\]]*)"?\s*\])?\s*(\{)?\s*$/u);
+    if (m) {
+      addClass(m[1], m[2]);
+      if (line.includes("{")) current = m[1];
+      continue;
+    }
+    m = line.match(/^([\p{L}\p{N}_~.-]+)\s*(<\|--|--\|>|<\|\.\.|\.\.\|>|\*--|--\*|o--|--o|<-->|-->|<--|\.\.>|<\.\.|\.\.|--)\s*([\p{L}\p{N}_~.-]+)\s*(?::\s*(.*))?$/u);
+    if (m) {
+      addClass(m[1]);
+      addClass(m[3]);
+      relations.push([m[1], m[2], m[3], mermaidCleanText(m[4] || "")]);
+      continue;
+    }
+    m = line.match(/^([\p{L}\p{N}_~.-]+)\s*:\s*(.+)$/u);
+    if (m) {
+      addClass(m[1]);
+      members.push([m[1], m[2]]);
+    }
+  }
+  const tables = [];
+  if (classes.size) {
+    tables.push({ title: "Classes", columns: ["Name", "Label"], rows: [...classes.values()].map((c) => [c.name, c.label]) });
+  }
+  if (relations.length) {
+    tables.push({ title: "Relationships", columns: ["From", "Relation", "To", "Label"], rows: relations });
+  }
+  if (members.length) {
+    tables.push({ title: "Members", columns: ["Class", "Member"], rows: members.map(([cls, mem]) => [cls, mermaidCleanText(mem)]) });
+  }
+  return tables;
+}
+
+function parseMermaidState(lines) {
+  const states = new Map();
+  const transitions = [];
+  const addState = (id, desc) => {
+    const key = String(id ?? "").trim().replace(/^"(.*)"$/s, "$1");
+    if (!key) return;
+    const prev = states.get(key);
+    const nextDesc = desc !== undefined ? mermaidCleanText(desc) : (prev ? prev.desc : "");
+    states.set(key, { id: key, desc: nextDesc || (prev ? prev.desc : "") });
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%") || /^stateDiagram(?:-v2)?\b/i.test(line)) continue;
+    if (/^(?:classDef|class|style|direction|note|end)\b/i.test(line)) continue;
+    if (line === "}" || line.startsWith("}")) continue;
+    let m = line.match(/^state\s+"(.+)"\s+as\s+([\p{L}\p{N}_@.-]+)\s*(\{)?$/u);
+    if (m) {
+      addState(m[2], m[1]);
+      continue;
+    }
+    m = line.match(/^state\s+([\p{L}\p{N}_@.-]+)\s*(?:as\s+.+)?(\{)?$/u);
+    if (m) {
+      addState(m[1]);
+      continue;
+    }
+    m = line.match(/^(\[\*\]|[\p{L}\p{N}_@.*-]+)\s*-->\s*(\[\*\]|[\p{L}\p{N}_@.*-]+)\s*(?::\s*(.*))?$/u);
+    if (m) {
+      addState(m[1]);
+      addState(m[2]);
+      transitions.push([m[1], m[2], mermaidCleanText(m[3] || "")]);
+      continue;
+    }
+    m = line.match(/^([\p{L}\p{N}_@.*-]+)\s*:\s*(.+)$/u);
+    if (m) addState(m[1], m[2]);
+  }
+  const tables = [];
+  if (states.size) {
+    tables.push({ title: "States", columns: ["State", "Description"], rows: [...states.values()].map((s) => [s.id, s.desc]) });
+  }
+  if (transitions.length) {
+    tables.push({ title: "Transitions", columns: ["From", "To", "Label"], rows: transitions });
+  }
+  return tables;
+}
+
+function parseMermaidER(lines) {
+  const entities = new Map();
+  const relations = [];
+  let current = null;
+  const addEntity = (name) => {
+    const key = String(name ?? "").trim();
+    if (!key) return;
+    if (!entities.has(key)) entities.set(key, []);
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%") || /^erDiagram\b/i.test(line)) continue;
+    if (line === "}" || line.startsWith("}")) {
+      current = null;
+      continue;
+    }
+    let m;
+    if (current) {
+      m = line.match(/^([\p{L}\p{N}_-]+)\s+([\p{L}\p{N}_-]+)\s*(.*)$/u);
+      if (m) {
+        const rest = m[3];
+        const keys = (rest.match(/\b(?:PK|FK|UK)\b/g) || []).join(", ");
+        const comment = rest.match(/"([^"]*)"/);
+        entities.get(current).push([m[1], m[2], keys, comment ? comment[1] : ""]);
+      }
+      continue;
+    }
+    m = line.match(/^([\p{L}\p{N}_-]+)\s*\{\s*$/u);
+    if (m) {
+      addEntity(m[1]);
+      current = m[1];
+      continue;
+    }
+    m = line.match(/^([\p{L}\p{N}_-]+)\s+([|}o]{2}(?:--|\.\.)[|{o]{2})\s+([\p{L}\p{N}_-]+)\s*:\s*(.*)$/u);
+    if (m) {
+      addEntity(m[1]);
+      addEntity(m[3]);
+      relations.push([m[1], m[2], m[3], mermaidCleanText(m[4])]);
+    }
+  }
+  const entityRows = [];
+  for (const [name, attrs] of entities) {
+    if (!attrs.length) entityRows.push([name, "", "", "", ""]);
+    else for (const [type, attr, keys, comment] of attrs) entityRows.push([name, attr, type, keys, comment]);
+  }
+  const tables = [];
+  if (entityRows.length) {
+    tables.push({ title: "Entities", columns: ["Entity", "Attribute", "Type", "Keys", "Comment"], rows: entityRows });
+  }
+  if (relations.length) {
+    tables.push({ title: "Relationships", columns: ["From", "Cardinality", "To", "Label"], rows: relations });
+  }
+  return tables;
+}
+
+function parseMermaidPie(lines) {
+  const rows = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%") || /^pie\b/i.test(line) || /^(?:title|showData)\b/i.test(line)) continue;
+    const m = line.match(/^"?(.*?)"?\s*:\s*([\d.]+)\s*$/);
+    if (m) rows.push([mermaidCleanText(m[1]), m[2]]);
+  }
+  return rows.length ? [{ title: "Sections", columns: ["Label", "Value"], rows }] : [];
+}
+
+function parseMermaidGantt(lines) {
+  const rows = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%")) continue;
+    if (/^(?:gantt|title|dateFormat|axisFormat|excludes|includes|todayMarker|section|tickInterval|weekday|weekend)\b/i.test(line)) continue;
+    const idx = line.indexOf(":");
+    if (idx > 0) rows.push([mermaidCleanText(line.slice(0, idx)), mermaidCleanText(line.slice(idx + 1))]);
+  }
+  return rows.length ? [{ title: "Tasks", columns: ["Task", "Details"], rows }] : [];
+}
+
+function parseMermaidGeneric(lines) {
+  const rows = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%")) continue;
+    rows.push([String(rows.length + 1), line]);
+  }
+  return rows.length ? [{ title: "Lines", columns: ["No.", "Content"], rows }] : [];
+}
+
+function buildMermaidMatrix(source) {
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  const type = first.toLowerCase();
+  if (/^(flowchart|graph)\b/.test(type)) return parseMermaidFlow(lines);
+  if (/^sequencediagram\b/.test(type)) return parseMermaidSequence(lines);
+  if (/^classdiagram\b/.test(type)) return parseMermaidClass(lines);
+  if (/^statediagram/.test(type)) return parseMermaidState(lines);
+  if (/^erdiagram\b/.test(type)) return parseMermaidER(lines);
+  if (/^pie\b/.test(type)) return parseMermaidPie(lines);
+  if (/^gantt\b/.test(type)) return parseMermaidGantt(lines);
+  return parseMermaidGeneric(lines);
+}
+
+function appendMermaidIdCell(td, text, colors) {
+  const parts = String(text ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+  parts.forEach((part, index) => {
+    if (index) td.appendChild(document.createTextNode(", "));
+    const color = colors && colors[part];
+    if (color) {
+      const chip = document.createElement("span");
+      chip.className = "mermaid-id-chip";
+      chip.style.background = color;
+      chip.textContent = part;
+      td.appendChild(chip);
+    } else {
+      td.appendChild(document.createTextNode(part));
+    }
+  });
+}
+
+function renderMermaidTables(tables, show, emptyText) {
+  const wrap = $("#testMatrixTableWrap");
+  const host = $("#testMatrixTable");
+  if (!wrap || !host) return;
+  host.innerHTML = "";
+  if (!tables.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = emptyText;
+    host.appendChild(p);
+  } else {
+    for (const table of tables) {
+      const section = document.createElement("div");
+      section.className = "matrix-diagram-table-section";
+      const title = document.createElement("h4");
+      title.className = "matrix-diagram-table-title";
+      title.textContent = table.title;
+      section.appendChild(title);
+      const tableEl = document.createElement("table");
+      const thead = document.createElement("thead");
+      const headRow = document.createElement("tr");
+      table.columns.forEach((col, colIndex) => {
+        const th = document.createElement("th");
+        th.scope = "col";
+        const color = table.headerColors && table.headerColors[colIndex];
+        if (color) {
+          const chip = document.createElement("span");
+          chip.className = "mermaid-id-chip";
+          chip.style.background = color;
+          chip.textContent = col;
+          th.appendChild(chip);
+        } else {
+          th.textContent = col;
+        }
+        headRow.appendChild(th);
+      });
+      thead.appendChild(headRow);
+      tableEl.appendChild(thead);
+      const tbody = document.createElement("tbody");
+      for (const row of table.rows) {
+        const tr = document.createElement("tr");
+        for (let i = 0; i < table.columns.length; i += 1) {
+          const td = document.createElement("td");
+          const value = row[i] ?? "";
+          if (table.idColumns && table.idColumns.includes(i) && table.colors) {
+            appendMermaidIdCell(td, value, table.colors);
+          } else {
+            td.textContent = value;
+          }
+          if (table.multiline) td.classList.add("matrix-cell-lines");
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      tableEl.appendChild(tbody);
+      section.appendChild(tableEl);
+      host.appendChild(section);
+    }
+  }
+  if (show !== false) wrap.hidden = false;
+}
+
+function renderMermaidMatrix(show) {
+  const input = $("#testMatrixInput");
+  if (!input) return;
+  state.testMatrix.tableMode = "matrix";
+  renderMermaidTables(buildMermaidMatrix(input.value), show, "No rows to show. Write Mermaid syntax and press Matrix.");
+  if (show !== false) {
+    $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", "true");
+    $("#testMatrixE2EBtn")?.setAttribute("aria-pressed", "false");
+  }
+}
+
+function renderMermaidE2ETrace(show) {
+  const input = $("#testMatrixInput");
+  if (!input) return;
+  state.testMatrix.tableMode = "e2e";
+  renderMermaidTables(
+    buildMermaidE2ETrace(input.value),
+    show,
+    "No round-trip trace found. Use a sequenceDiagram with a call from an ID and a return to the same ID.",
+  );
+  if (show !== false) {
+    $("#testMatrixE2EBtn")?.setAttribute("aria-pressed", "true");
+    $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", "false");
+  }
+}
+
+function syncMermaidPaneVisibility() {
+  const body = $("#testMatrixBody");
+  const sourceWrap = $("#testMatrixSourceWrap");
+  const previewWrap = $("#testMatrixPreviewWrap");
+  if (!body || !sourceWrap || !previewWrap) return;
+  body.classList.toggle("hide-source", sourceWrap.hidden);
+  body.classList.toggle("hide-preview", previewWrap.hidden);
+  body.hidden = sourceWrap.hidden && previewWrap.hidden;
+  const diagramBtn = $("#testMatrixDiagramBtn");
+  if (diagramBtn) {
+    diagramBtn.setAttribute("aria-pressed", String(!sourceWrap.hidden));
+    diagramBtn.title = sourceWrap.hidden ? "Show the Mermaid syntax" : "Hide the Mermaid syntax";
+  }
+  const renderBtn = $("#testMatrixRenderBtn");
+  if (renderBtn) {
+    renderBtn.setAttribute("aria-pressed", String(!previewWrap.hidden));
+    renderBtn.title = previewWrap.hidden ? "Show and render the diagram" : "Render the diagram. Click again to hide it.";
+  }
+}
+
 function applyMermaidLayout(layout, persist = true) {
   const m = state.testMatrix;
   m.layout = layout === "bottom" ? "bottom" : "side";
@@ -8339,6 +9054,9 @@ async function renderMermaidDiagram() {
   if (!input || !preview) return;
   const source = input.value.trim();
   state.testMatrix.source = input.value;
+  const previewWrap = $("#testMatrixPreviewWrap");
+  if (previewWrap && previewWrap.hidden) return;
+  state.testMatrix.renderedSource = input.value;
   const seq = ++mermaidRenderSeq;
   if (!source) {
     showMermaidMessage("Write Mermaid syntax and press Render.");
@@ -8427,6 +9145,139 @@ function openTestMatrixWindow() {
   if (!isTestMatrixStandalone()) closeTestMatrixTab();
 }
 
+function readSavedTestMatrices() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TEST_MATRIX_SAVED_KEY) || "[]");
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((item) => item && typeof item.source === "string")
+      .map((item) => ({
+        id: String(item.id || ""),
+        name: String(item.name || "").trim() || "Untitled matrix",
+        source: item.source,
+      }))
+      .filter((item) => item.id);
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedTestMatrices(list) {
+  try { localStorage.setItem(TEST_MATRIX_SAVED_KEY, JSON.stringify(list)); } catch { /* storage unavailable */ }
+}
+
+function renderTestMatrixSavedList() {
+  const list = $("#testMatrixSavedList");
+  if (!list) return;
+  const saved = readSavedTestMatrices();
+  list.innerHTML = "";
+  if (!saved.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "No saved matrices yet.";
+    list.appendChild(p);
+    return;
+  }
+  for (const item of saved) {
+    const row = document.createElement("div");
+    row.className = "matrix-saved-item" + (item.id === state.testMatrix.savedId ? " active" : "");
+    const loadBtn = document.createElement("button");
+    loadBtn.type = "button";
+    loadBtn.className = "matrix-saved-load";
+    loadBtn.textContent = item.name;
+    loadBtn.title = `Load "${item.name}"`;
+    loadBtn.addEventListener("click", () => loadSavedTestMatrix(item.id));
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "matrix-saved-del";
+    delBtn.textContent = "✕";
+    delBtn.title = `Delete "${item.name}"`;
+    delBtn.setAttribute("aria-label", `Delete "${item.name}"`);
+    delBtn.addEventListener("click", () => deleteSavedTestMatrix(item.id));
+    row.append(loadBtn, delBtn);
+    list.appendChild(row);
+  }
+}
+
+function syncTestMatrixTools() {
+  const nameInput = $("#testMatrixName");
+  if (nameInput) {
+    const saved = readSavedTestMatrices().find((item) => item.id === state.testMatrix.savedId);
+    if (saved) nameInput.value = saved.name;
+  }
+  renderTestMatrixSavedList();
+}
+
+function refreshTestMatrixTable() {
+  const tableWrap = $("#testMatrixTableWrap");
+  if (!tableWrap || tableWrap.hidden) return;
+  if (state.testMatrix.tableMode === "e2e") renderMermaidE2ETrace(false);
+  else renderMermaidMatrix(false);
+}
+
+function saveTestMatrix() {
+  const input = $("#testMatrixInput");
+  const nameInput = $("#testMatrixName");
+  if (!input) return;
+  const source = input.value;
+  if (!source.trim()) { toast("Write Mermaid syntax first", true); return; }
+  const saved = readSavedTestMatrices();
+  const existing = saved.find((item) => item.id === state.testMatrix.savedId);
+  const name = (nameInput?.value || "").trim() || existing?.name || `Matrix ${saved.length + 1}`;
+  if (existing) {
+    existing.name = name;
+    existing.source = source;
+  } else {
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    saved.push({ id, name, source });
+    state.testMatrix.savedId = id;
+  }
+  state.testMatrix.source = source;
+  if (nameInput) nameInput.value = name;
+  writeSavedTestMatrices(saved);
+  renderTestMatrixSavedList();
+  toast(`Saved matrix "${name}"`);
+}
+
+function loadSavedTestMatrix(id) {
+  const saved = readSavedTestMatrices().find((item) => item.id === id);
+  if (!saved) return;
+  const input = $("#testMatrixInput");
+  state.testMatrix.savedId = saved.id;
+  state.testMatrix.source = saved.source;
+  state.testMatrix.renderedSource = "";
+  if (input) input.value = saved.source;
+  const nameInput = $("#testMatrixName");
+  if (nameInput) nameInput.value = saved.name;
+  renderTestMatrixSavedList();
+  renderMermaidDiagram();
+  refreshTestMatrixTable();
+  toast(`Loaded matrix "${saved.name}"`);
+}
+
+function deleteSavedTestMatrix(id) {
+  const saved = readSavedTestMatrices();
+  const target = saved.find((item) => item.id === id);
+  if (!target) return;
+  writeSavedTestMatrices(saved.filter((item) => item.id !== id));
+  if (state.testMatrix.savedId === id) state.testMatrix.savedId = null;
+  renderTestMatrixSavedList();
+  toast(`Deleted matrix "${target.name}"`);
+}
+
+function newTestMatrix() {
+  const input = $("#testMatrixInput");
+  const nameInput = $("#testMatrixName");
+  state.testMatrix.savedId = null;
+  state.testMatrix.source = MERMAID_DEFAULT_SOURCE;
+  state.testMatrix.renderedSource = "";
+  if (input) input.value = MERMAID_DEFAULT_SOURCE;
+  if (nameInput) nameInput.value = "";
+  renderTestMatrixSavedList();
+  renderMermaidDiagram();
+  refreshTestMatrixTable();
+}
+
 function openTestMatrix() {
   state.testMatrix.tabOpen = true;
   state.testMatrix.view = "tab";
@@ -8434,6 +9285,7 @@ function openTestMatrix() {
   const input = $("#testMatrixInput");
   if (input) input.value = state.testMatrix.source || MERMAID_DEFAULT_SOURCE;
   state.testMatrix.source = input ? input.value : MERMAID_DEFAULT_SOURCE;
+  syncTestMatrixTools();
   renderTestMatrixView();
   renderMermaidDiagram();
 }
@@ -8445,15 +9297,56 @@ function wireTestMatrixTool() {
   const input = $("#testMatrixInput");
   if (input) input.value = state.testMatrix.source;
 
+  syncMermaidPaneVisibility();
+  syncTestMatrixTools();
   $("#testMatrixLayoutBtn")?.addEventListener("click", () => {
     applyMermaidLayout(state.testMatrix.layout === "side" ? "bottom" : "side");
   });
-  $("#testMatrixRenderBtn")?.addEventListener("click", () => renderMermaidDiagram());
+  $("#testMatrixDiagramBtn")?.addEventListener("click", () => {
+    const sourceWrap = $("#testMatrixSourceWrap");
+    if (!sourceWrap) return;
+    sourceWrap.hidden = !sourceWrap.hidden;
+    syncMermaidPaneVisibility();
+  });
+  $("#testMatrixMatrixBtn")?.addEventListener("click", () => renderMermaidMatrix(true));
+  $("#testMatrixE2EBtn")?.addEventListener("click", () => renderMermaidE2ETrace(true));
+  $("#testMatrixSaveBtn")?.addEventListener("click", saveTestMatrix);
+  $("#testMatrixListBtn")?.addEventListener("click", () => {
+    const list = $("#testMatrixSavedList");
+    if (!list) return;
+    list.hidden = !list.hidden;
+    $("#testMatrixListBtn")?.setAttribute("aria-pressed", String(!list.hidden));
+    if (!list.hidden) renderTestMatrixSavedList();
+  });
+  $("#testMatrixNewBtn")?.addEventListener("click", newTestMatrix);
+  $("#testMatrixName")?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") saveTestMatrix();
+  });
+  $("#testMatrixRenderBtn")?.addEventListener("click", () => {
+    const previewWrap = $("#testMatrixPreviewWrap");
+    const currentInput = $("#testMatrixInput");
+    if (!previewWrap || !currentInput) return;
+    if (previewWrap.hidden) {
+      previewWrap.hidden = false;
+      syncMermaidPaneVisibility();
+      renderMermaidDiagram();
+      return;
+    }
+    if (currentInput.value !== state.testMatrix.renderedSource) {
+      renderMermaidDiagram();
+      return;
+    }
+    previewWrap.hidden = true;
+    syncMermaidPaneVisibility();
+  });
   $("#testMatrixOpenTabBtn")?.addEventListener("click", openTestMatrixWindow);
   input?.addEventListener("input", (event) => {
     state.testMatrix.source = event.target.value;
     clearTimeout(mermaidRenderTimer);
-    mermaidRenderTimer = setTimeout(() => { renderMermaidDiagram(); }, 300);
+    mermaidRenderTimer = setTimeout(() => {
+      renderMermaidDiagram();
+      refreshTestMatrixTable();
+    }, 300);
   });
 }
 
@@ -9477,6 +10370,556 @@ function wireProxy() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Settings                                                           */
+/* ------------------------------------------------------------------ */
+const SETTINGS_PROVIDER_UI = {
+  ollama: { label: "Ollama", modelInput: "", listId: "" },
+  llamacpp: { label: "llama.cpp", modelInput: "", listId: "" },
+  claude: { label: "Claude", modelInput: "settingClaudeModel", listId: "claudeModelList" },
+  gemini: { label: "Gemini", modelInput: "settingGeminiModel", listId: "geminiModelList" },
+};
+
+function fillModelDatalist(listId, models) {
+  if (!listId) return;
+  const list = $("#" + listId);
+  if (!list) return;
+  list.innerHTML = "";
+  for (const model of models || []) {
+    const option = document.createElement("option");
+    option.value = model;
+    list.appendChild(option);
+  }
+}
+
+function applyFeatureVisibility() {
+  for (const def of SETTINGS_FEATURE_DEFS) {
+    const hidden = state.settings.features[def.id] === false;
+    for (const selector of def.selectors) {
+      const el = $(selector);
+      if (!el) continue;
+      el.classList.toggle("feature-hidden", hidden);
+      if (hidden) el.setAttribute("aria-hidden", "true");
+      else el.removeAttribute("aria-hidden");
+    }
+  }
+}
+
+function renderSettingsFeatureList() {
+  const host = $("#settingsFeatureList");
+  if (!host) return;
+  host.innerHTML = "";
+  for (const def of SETTINGS_FEATURE_DEFS) {
+    const label = document.createElement("label");
+    label.className = "setting-check settings-feature";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = state.settings.features[def.id] !== false;
+    input.addEventListener("change", () => {
+      state.settings.features[def.id] = input.checked;
+      saveSettings();
+      applyFeatureVisibility();
+      renderChatVisibility();
+      renderChatModels();
+    });
+    const span = document.createElement("span");
+    span.textContent = def.label;
+    label.append(input, span);
+    host.appendChild(label);
+  }
+}
+
+function updateSettingsStatus(provider, message = "") {
+  const el = $("#" + provider + "Status");
+  if (!el) return;
+  if (message) {
+    el.textContent = message;
+    el.dataset.state = "busy";
+    return;
+  }
+  const cfg = state.settings.llm[provider];
+  el.textContent = cfg.connected ? `Connected${cfg.model ? " · " + cfg.model : ""}` : "Not connected";
+  el.dataset.state = cfg.connected ? "ok" : "";
+}
+
+function ipPortFromBaseUrl(url) {
+  return String(url || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+}
+
+function baseUrlFromIpPort(value, fallback) {
+  const raw = String(value || "").trim().replace(/\/+$/, "");
+  if (!raw) return fallback;
+  return /^https?:\/\//i.test(raw) ? raw : "http://" + raw;
+}
+
+function renderSettingsLlmVisibility() {
+  const ui = state.settings.llmUi;
+  const source = ui.source === "local" ? "local" : "cloud";
+  const cloudPanel = $("#settingsCloudPanel");
+  const localPanel = $("#settingsLocalPanel");
+  if (cloudPanel) cloudPanel.hidden = source !== "cloud";
+  if (localPanel) localPanel.hidden = source !== "local";
+  const cloudField = $("#settingCloudProviderField");
+  const localField = $("#settingLocalProviderField");
+  if (cloudField) cloudField.hidden = source !== "cloud";
+  if (localField) localField.hidden = source !== "local";
+  for (const block of $$("[data-cloud-provider]")) {
+    block.hidden = source !== "cloud" || block.dataset.cloudProvider !== ui.cloudProvider;
+  }
+  for (const block of $$("[data-local-provider]")) {
+    block.hidden = source !== "local" || block.dataset.localProvider !== ui.localProvider;
+  }
+  const serverMode = ui.localMode === "server";
+  for (const el of $$(".local-connect-only")) el.hidden = serverMode;
+  for (const el of $$(".local-server-only")) el.hidden = !serverMode;
+}
+
+function readSettingsInputs() {
+  const llm = state.settings.llm;
+  const value = (id, fallback = "") => {
+    const el = $("#" + id);
+    return el ? el.value.trim() : fallback;
+  };
+  llm.ollama.baseUrl = baseUrlFromIpPort(value("settingOllamaUrl", ""), "http://127.0.0.1:11434");
+  llm.ollama.cliCommand = value("settingOllamaCli", llm.ollama.cliCommand) || "ollama serve";
+  llm.llamacpp.baseUrl = baseUrlFromIpPort(value("settingLlamacppUrl", ""), "http://127.0.0.1:8080");
+  llm.llamacpp.cliCommand = value("settingLlamacppCli", llm.llamacpp.cliCommand) || "llama-server -m /models/model.gguf";
+  llm.claude.apiKey = value("settingClaudeKey", llm.claude.apiKey);
+  llm.claude.model = value("settingClaudeModel", llm.claude.model);
+  llm.claude.baseUrl = value("settingClaudeUrl", llm.claude.baseUrl) || "https://api.anthropic.com";
+  llm.gemini.apiKey = value("settingGeminiKey", llm.gemini.apiKey);
+  llm.gemini.model = value("settingGeminiModel", llm.gemini.model);
+  llm.gemini.baseUrl = value("settingGeminiUrl", llm.gemini.baseUrl) || "https://generativelanguage.googleapis.com";
+}
+
+function renderSettingsModal() {
+  const defaults = state.settings.defaults;
+  const tabSelect = $("#settingResponseTab");
+  if (tabSelect) tabSelect.value = defaults.responseTab;
+  const viewSelect = $("#settingResponseView");
+  if (viewSelect) viewSelect.value = defaults.responseView;
+  const sideSelect = $("#settingResponseSide");
+  if (sideSelect) sideSelect.value = defaults.responseSide;
+  const ui = state.settings.llmUi;
+  const setSelect = (id, val) => { const el = $("#" + id); if (el) el.value = val; };
+  setSelect("settingLlmSource", ui.source);
+  setSelect("settingCloudProvider", ui.cloudProvider);
+  setSelect("settingLocalProvider", ui.localProvider);
+  setSelect("settingLocalMode", ui.localMode);
+  renderSettingsFeatureList();
+  const llm = state.settings.llm;
+  const setValue = (id, val) => { const el = $("#" + id); if (el) el.value = val || ""; };
+  setValue("settingOllamaUrl", ipPortFromBaseUrl(llm.ollama.baseUrl));
+  setValue("settingOllamaCli", llm.ollama.cliCommand);
+  setValue("settingLlamacppUrl", ipPortFromBaseUrl(llm.llamacpp.baseUrl));
+  setValue("settingLlamacppCli", llm.llamacpp.cliCommand);
+  setValue("settingClaudeKey", llm.claude.apiKey);
+  setValue("settingClaudeModel", llm.claude.model);
+  setValue("settingClaudeUrl", llm.claude.baseUrl);
+  setValue("settingGeminiKey", llm.gemini.apiKey);
+  setValue("settingGeminiModel", llm.gemini.model);
+  setValue("settingGeminiUrl", llm.gemini.baseUrl);
+  for (const provider of Object.keys(SETTINGS_PROVIDER_UI)) {
+    fillModelDatalist(SETTINGS_PROVIDER_UI[provider].listId, llm[provider].models);
+    updateSettingsStatus(provider);
+  }
+  renderSettingsLlmVisibility();
+}
+
+function openSettings() {
+  renderSettingsModal();
+  showModal("settingsModal");
+}
+
+async function connectSettingsProvider(provider) {
+  readSettingsInputs();
+  const cfg = state.settings.llm[provider];
+  const btn = $("#" + provider + "ConnectBtn");
+  if (btn) btn.disabled = true;
+  updateSettingsStatus(provider, "Connecting…");
+  try {
+    const data = await api("/api/llm/connect", {
+      method: "POST",
+      body: JSON.stringify({
+        provider,
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey || "",
+        model: cfg.model || "",
+      }),
+    });
+    cfg.connected = true;
+    cfg.models = Array.isArray(data.models) ? data.models.map(String) : [];
+    if (!cfg.model && cfg.models.length) cfg.model = cfg.models[0];
+    if (provider === "llamacpp" && !cfg.model) cfg.model = "local";
+    const ui = SETTINGS_PROVIDER_UI[provider];
+    const modelInput = ui && ui.modelInput ? $("#" + ui.modelInput) : null;
+    if (modelInput) modelInput.value = cfg.model || "";
+    fillModelDatalist(ui?.listId, cfg.models);
+    saveSettings();
+    updateSettingsStatus(provider);
+    renderChatModels();
+    if (provider === "llamacpp") await refreshLlamacppCacheModels();
+    toast(data.message || `${ui?.label || provider} connected`);
+    return true;
+  } catch (err) {
+    cfg.connected = false;
+    saveSettings();
+    updateSettingsStatus(provider);
+    renderChatModels();
+    toast(err.message, true);
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function startSettingsLocalServer(provider) {
+  readSettingsInputs();
+  const cfg = state.settings.llm[provider];
+  const btn = $("#" + provider + "StartBtn");
+  if (btn) btn.disabled = true;
+  updateSettingsStatus(provider, "Starting…");
+  try {
+    const data = await api("/api/llm/local/start", {
+      method: "POST",
+      body: JSON.stringify({
+        provider,
+        baseUrl: cfg.baseUrl,
+        cliCommand: cfg.cliCommand || "",
+      }),
+    });
+    toast(data.message || "Server started");
+    await connectSettingsProvider(provider);
+  } catch (err) {
+    cfg.connected = false;
+    saveSettings();
+    updateSettingsStatus(provider);
+    renderChatModels();
+    toast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function stopSettingsLocalServer(provider) {
+  readSettingsInputs();
+  const cfg = state.settings.llm[provider];
+  const btn = $("#" + provider + "StopBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const data = await api("/api/llm/local/stop", {
+      method: "POST",
+      body: JSON.stringify({ provider }),
+    });
+    cfg.connected = false;
+    saveSettings();
+    updateSettingsStatus(provider);
+    renderChatModels();
+    toast(data.message || "Server stopped");
+  } catch (err) {
+    updateSettingsStatus(provider);
+    toast(err.message, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat (shown when no request is open)                               */
+/* ------------------------------------------------------------------ */
+let llamacppCacheFetch = null;
+
+async function refreshLlamacppCacheModels() {
+  const cfg = state.settings.llm.llamacpp;
+  const cliCommand = cfg.cliCommand || "llama serve";
+  if (llamacppCacheFetch === cliCommand) return;
+  llamacppCacheFetch = cliCommand;
+  try {
+    const data = await api("/api/llm/local/models", {
+      method: "POST",
+      body: JSON.stringify({ provider: "llamacpp", cliCommand }),
+    });
+    const models = Array.isArray(data.models) ? data.models.map(String).filter(Boolean) : [];
+    if (models.length) {
+      cfg.models = [...new Set([...models, ...(cfg.models || [])])];
+      if (!cfg.model) cfg.model = models[0];
+      saveSettings();
+      updateSettingsStatus("llamacpp");
+      renderChatModels();
+    }
+  } catch {
+    llamacppCacheFetch = null;
+  }
+}
+
+function availableChatModels() {
+  const llm = state.settings.llm;
+  const out = [];
+  const add = (provider, label, cfg, apiKey) => {
+    if (!cfg.connected) return;
+    let models = Array.isArray(cfg.models) ? cfg.models.filter((m) => m) : [];
+    if (!models.length && cfg.model) models = [cfg.model];
+    if (!models.length && provider === "llamacpp") models = ["local"];
+    for (const model of models) {
+      out.push({ provider, model, baseUrl: cfg.baseUrl, apiKey, label: `${label} · ${model}` });
+    }
+  };
+  add("ollama", "Ollama", llm.ollama, "");
+  add("llamacpp", "llama.cpp", llm.llamacpp, "");
+  add("claude", "Claude", llm.claude, llm.claude.apiKey);
+  add("gemini", "Gemini", llm.gemini, llm.gemini.apiKey);
+  return out;
+}
+
+function chatOptionValue(item) {
+  return `${item.provider}|${item.model}`;
+}
+
+function setChatStatus(text) {
+  const el = $("#chatStatus");
+  if (el) el.textContent = text || "";
+}
+
+function updateChatButtons() {
+  const send = $("#chatSendBtn");
+  const stop = $("#chatStopBtn");
+  const clear = $("#chatClearBtn");
+  const select = $("#chatModelSelect");
+  if (send) {
+    send.hidden = state.chat.running;
+    send.disabled = state.chat.running || !select || !select.value;
+  }
+  if (stop) stop.hidden = !state.chat.running;
+  if (clear) clear.disabled = !state.chat.running && !state.chat.messages.length;
+}
+
+function renderChatModels() {
+  const select = $("#chatModelSelect");
+  if (!select) return;
+  const options = availableChatModels();
+  const previous = select.value;
+  select.innerHTML = "";
+  if (!options.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "No connected LLM";
+    select.appendChild(option);
+  }
+  for (const item of options) {
+    const option = document.createElement("option");
+    option.value = chatOptionValue(item);
+    option.textContent = item.label;
+    select.appendChild(option);
+  }
+  if (options.some((item) => chatOptionValue(item) === previous)) select.value = previous;
+  updateChatButtons();
+}
+
+function renderChatMessages() {
+  const host = $("#chatMessages");
+  if (!host) return;
+  host.innerHTML = "";
+  if (!state.chat.messages.length) {
+    const p = document.createElement("p");
+    p.className = "empty";
+    p.textContent = "Write a prompt below and press Send. Connect an LLM in Settings first.";
+    host.appendChild(p);
+    return;
+  }
+  for (const msg of state.chat.messages) {
+    const row = document.createElement("div");
+    row.className = "chat-msg chat-msg-" + msg.role + (msg.error ? " chat-msg-error" : "") + (msg.stopped ? " chat-msg-stopped" : "");
+    const role = document.createElement("span");
+    role.className = "chat-role";
+    role.textContent = msg.role === "user" ? "You" : (msg.label || "LLM");
+    const text = document.createElement("div");
+    text.className = "chat-text";
+    text.textContent = msg.pending ? "Thinking…" : msg.content;
+    row.append(role, text);
+    host.appendChild(row);
+  }
+  host.scrollTop = host.scrollHeight;
+}
+
+function activeToolTabOpen() {
+  return (state.proxy.tabOpen && state.proxy.view === "proxy")
+    || (state.testData.tabOpen && state.testData.view === "tab")
+    || (state.flow.tabOpen && state.flow.view === "tab")
+    || (state.testMatrix.tabOpen && state.testMatrix.view === "tab");
+}
+
+function renderChatVisibility() {
+  const pane = $("#chatPane");
+  if (!pane) return;
+  const enabled = state.settings.features.chat !== false;
+  const show = enabled && !state.tabs.length && !activeToolTabOpen();
+  const workspace = $(".workspace");
+  if (workspace) workspace.classList.toggle("chat-view", show);
+  pane.hidden = !show;
+  pane.classList.toggle("feature-hidden", !enabled);
+  if (show) {
+    renderChatModels();
+    renderChatMessages();
+    if (state.settings.llm.llamacpp.connected) refreshLlamacppCacheModels();
+  }
+}
+
+async function sendChat() {
+  if (state.chat.running) return;
+  const promptEl = $("#chatPrompt");
+  const select = $("#chatModelSelect");
+  if (!promptEl || !select) return;
+  const text = promptEl.value.trim();
+  if (!text) {
+    toast("Write a prompt first", true);
+    return;
+  }
+  const picked = availableChatModels().find((item) => chatOptionValue(item) === select.value);
+  if (!picked) {
+    toast("Connect an LLM in Settings first", true);
+    openSettings();
+    return;
+  }
+  const history = state.chat.messages
+    .filter((msg) => (msg.role === "user" || msg.role === "assistant") && !msg.error && !msg.pending && !msg.stopped && msg.content.trim())
+    .map((msg) => ({ role: msg.role, content: msg.content }));
+  state.chat.messages.push({ role: "user", content: text });
+  const assistant = {
+    role: "assistant", content: "", pending: true, label: picked.label,
+    provider: picked.provider, model: picked.model,
+  };
+  state.chat.messages.push(assistant);
+  promptEl.value = "";
+  state.chat.running = true;
+  state.chat.controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  setChatStatus(`Running ${picked.label}…`);
+  renderChatMessages();
+  updateChatButtons();
+  const messages = [...history, { role: "user", content: text }];
+  try {
+    const data = await api("/api/llm/chat", {
+      method: "POST",
+      signal: state.chat.controller?.signal,
+      body: JSON.stringify({
+        provider: picked.provider,
+        model: picked.model,
+        baseUrl: picked.baseUrl,
+        apiKey: picked.apiKey || "",
+        messages,
+        timeoutSeconds: 300,
+      }),
+    });
+    assistant.content = data.text || "(empty reply)";
+    assistant.pending = false;
+    setChatStatus("Done");
+  } catch (err) {
+    assistant.pending = false;
+    if (err && err.name === "AbortError") {
+      assistant.content = "Stopped.";
+      assistant.stopped = true;
+      setChatStatus("Stopped");
+    } else {
+      assistant.content = err?.message || "LLM request failed";
+      assistant.error = true;
+      setChatStatus("Error");
+    }
+  } finally {
+    state.chat.running = false;
+    state.chat.controller = null;
+    renderChatMessages();
+    updateChatButtons();
+  }
+}
+
+function stopChat() {
+  if (state.chat.controller) state.chat.controller.abort();
+}
+
+function clearChat() {
+  if (state.chat.running) stopChat();
+  state.chat.messages = [];
+  setChatStatus("");
+  renderChatMessages();
+  updateChatButtons();
+}
+
+function wireSettings() {
+  $("#settingsBtn")?.addEventListener("click", openSettings);
+  $("#chatSettingsBtn")?.addEventListener("click", openSettings);
+  $("#settingResponseTab")?.addEventListener("change", (event) => {
+    state.settings.defaults.responseTab = event.target.value;
+    saveSettings();
+  });
+  $("#settingResponseView")?.addEventListener("change", (event) => {
+    state.settings.defaults.responseView = event.target.value;
+    saveSettings();
+  });
+  $("#settingResponseSide")?.addEventListener("change", (event) => {
+    const side = event.target.value === "right" ? "right" : "bottom";
+    state.settings.defaults.responseSide = side;
+    saveSettings();
+    applyResponseSide(side);
+    try { localStorage.setItem("mp-response-side", side); } catch { /* storage unavailable */ }
+  });
+  $("#settingLlmSource")?.addEventListener("change", (event) => {
+    readSettingsInputs();
+    state.settings.llmUi.source = event.target.value === "local" ? "local" : "cloud";
+    saveSettings();
+    renderSettingsLlmVisibility();
+  });
+  $("#settingCloudProvider")?.addEventListener("change", (event) => {
+    readSettingsInputs();
+    state.settings.llmUi.cloudProvider = event.target.value === "gemini" ? "gemini" : "claude";
+    saveSettings();
+    renderSettingsLlmVisibility();
+  });
+  $("#settingLocalProvider")?.addEventListener("change", (event) => {
+    readSettingsInputs();
+    state.settings.llmUi.localProvider = event.target.value === "llamacpp" ? "llamacpp" : "ollama";
+    saveSettings();
+    renderSettingsLlmVisibility();
+  });
+  $("#settingLocalMode")?.addEventListener("change", (event) => {
+    readSettingsInputs();
+    state.settings.llmUi.localMode = event.target.value === "server" ? "server" : "connect";
+    saveSettings();
+    renderSettingsLlmVisibility();
+  });
+  for (const id of [
+    "settingOllamaUrl", "settingOllamaCli",
+    "settingLlamacppUrl", "settingLlamacppCli",
+    "settingClaudeKey", "settingClaudeModel", "settingClaudeUrl",
+    "settingGeminiKey", "settingGeminiModel", "settingGeminiUrl",
+  ]) {
+    $("#" + id)?.addEventListener("input", () => {
+      readSettingsInputs();
+      if (id === "settingLlamacppCli") llamacppCacheFetch = null;
+      saveSettings();
+      renderChatModels();
+    });
+  }
+  for (const provider of Object.keys(SETTINGS_PROVIDER_UI)) {
+    $("#" + provider + "ConnectBtn")?.addEventListener("click", () => connectSettingsProvider(provider));
+  }
+  for (const provider of ["ollama", "llamacpp"]) {
+    $("#" + provider + "StartBtn")?.addEventListener("click", () => startSettingsLocalServer(provider));
+    $("#" + provider + "StopBtn")?.addEventListener("click", () => stopSettingsLocalServer(provider));
+  }
+}
+
+function wireChat() {
+  $("#chatSendBtn")?.addEventListener("click", sendChat);
+  $("#chatStopBtn")?.addEventListener("click", stopChat);
+  $("#chatClearBtn")?.addEventListener("click", clearChat);
+  $("#chatModelSelect")?.addEventListener("change", updateChatButtons);
+  $("#chatPrompt")?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      sendChat();
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Wiring                                                             */
 /* ------------------------------------------------------------------ */
 function wireTabs() {
@@ -9773,14 +11216,17 @@ function applyResponseSide(side) {
 }
 
 function wireResponseSide() {
-  let stored = null;
-  try { stored = localStorage.getItem("mp-response-side"); } catch { /* storage unavailable */ }
-  applyResponseSide(stored === "right" ? "right" : "bottom");
+  const savedSide = state.settings?.defaults?.responseSide === "right" ? "right" : "bottom";
+  applyResponseSide(savedSide);
   const btn = $("#responseLayoutBtn");
   if (!btn) return;
   btn.addEventListener("click", () => {
     const next = currentResponseSide() === "right" ? "bottom" : "right";
     applyResponseSide(next);
+    if (state.settings?.defaults) state.settings.defaults.responseSide = next;
+    saveSettings();
+    const select = $("#settingResponseSide");
+    if (select) select.value = next;
     try { localStorage.setItem("mp-response-side", next); } catch { /* storage unavailable */ }
   });
 }
@@ -10368,6 +11814,11 @@ function init() {
     openProxy();
     return;
   }
+
+  wireSettings();
+  wireChat();
+  applyFeatureVisibility();
+  renderChatVisibility();
 
   loadCollections()
     .then(() => loadEnvironments())

@@ -1241,6 +1241,116 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 }
 .matrix-diagram-preview svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
 .matrix-diagram-preview .empty { white-space: pre-wrap; overflow-wrap: anywhere; }
+.matrix-diagram-body[hidden],
+.matrix-diagram-source[hidden],
+.matrix-diagram-preview-wrap[hidden],
+.matrix-diagram-table-wrap[hidden] { display: none !important; }
+.matrix-diagram-body.side.hide-source,
+.matrix-diagram-body.side.hide-preview { grid-template-columns: minmax(0, 1fr); }
+.matrix-diagram-body.bottom.hide-source { grid-template-rows: minmax(220px, 1fr); }
+.matrix-diagram-body.bottom.hide-preview { grid-template-rows: minmax(140px, 1fr); }
+.matrix-diagram-table-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  max-height: 40vh;
+  flex: 0 0 auto;
+}
+.matrix-diagram-body[hidden] + .matrix-diagram-table-wrap { max-height: none; flex: 1 1 auto; }
+.matrix-diagram-table {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.matrix-diagram-table-section { min-width: 0; overflow-x: auto; }
+.matrix-diagram-table-title {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.matrix-diagram-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.matrix-diagram-table th,
+.matrix-diagram-table td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; vertical-align: top; }
+.matrix-diagram-table th { background: var(--panel); font-weight: 600; white-space: nowrap; }
+.matrix-diagram-table td { overflow-wrap: anywhere; }
+.matrix-diagram-table td.matrix-cell-lines { white-space: pre-line; }
+.matrix-diagram-table .empty { margin: 0; color: var(--muted); }
+.mermaid-id-chip {
+  display: inline-block;
+  padding: 1px 7px;
+  margin: 1px 0;
+  border-radius: 999px;
+  color: #fff;
+  font-weight: 600;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.matrix-saved-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; }
+.matrix-saved-tools input {
+  flex: 1 1 160px;
+  min-width: 120px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 12px;
+}
+.matrix-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  background: var(--panel-2);
+  flex: 0 0 auto;
+}
+.matrix-saved-list[hidden] { display: none; }
+.matrix-saved-item { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+.matrix-saved-item.active { background: var(--accent-soft); }
+.matrix-saved-load {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.matrix-saved-load:hover { background: var(--hover); }
+.matrix-saved-del {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 5px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.matrix-saved-del:hover { color: var(--red); }
+.matrix-saved-list .empty { margin: 4px; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 860px) {
   .matrix-diagram-body.side { grid-template-columns: minmax(0, 1fr); }
@@ -1860,3 +1970,113 @@ html.testmatrix-standalone .matrix-diagram-body.bottom { grid-template-rows: min
   .proxy-url { max-width: 240px; }
 }
 .cookie-row-meta { margin-top: 4px; color: var(--muted); font-size: 11px; display: flex; gap: 12px; flex-wrap: wrap; }
+
+/* ---------------- Settings and AI chat ---------------- */
+.feature-hidden { display: none !important; }
+.workspace.chat-view {
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace.chat-view .request-pane,
+.workspace.chat-view .response-pane,
+.workspace.chat-view .workspace-resizer { display: none; }
+.chat-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  padding: 18px 22px;
+}
+.chat-pane[hidden] { display: none; }
+.chat-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.chat-head h2 { margin: 0 0 4px; font-size: 16px; }
+.chat-head .hint { margin: 0; }
+.chat-messages {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--panel-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-msg { max-width: 82%; display: flex; flex-direction: column; gap: 3px; }
+.chat-msg-user { align-self: flex-end; align-items: flex-end; }
+.chat-msg-assistant { align-self: flex-start; align-items: flex-start; }
+.chat-role { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.chat-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--panel);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.chat-msg-user .chat-text { background: var(--accent-soft); border-color: var(--accent); }
+.chat-msg-error .chat-text { border-color: var(--red); color: var(--red); }
+.chat-msg-stopped .chat-text { color: var(--muted); font-style: italic; }
+.chat-composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--panel-2);
+}
+.chat-composer-top { display: flex; align-items: flex-end; gap: 12px; }
+.chat-model-field { flex: 1 1 auto; max-width: 360px; }
+.chat-model-field select { width: 100%; }
+.chat-prompt {
+  width: 100%;
+  min-height: 70px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+}
+.chat-actions { display: flex; align-items: center; gap: 8px; }
+
+.settings-card { width: min(900px, 100%); }
+.settings-section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.settings-section:last-of-type { border-bottom: none; padding-bottom: 0; }
+.settings-section h4 { margin: 0; font-size: 13px; }
+.settings-section h5 { margin: 0; font-size: 12px; }
+.settings-section .hint { margin: 0; }
+.settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+.settings-grid .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-grid input, .settings-grid select { width: 100%; }
+.settings-feature-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 14px; }
+.settings-feature { min-width: 0; }
+.settings-llm-block {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel-2);
+}
+.settings-llm-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.settings-status { font-size: 11px; color: var(--muted); }
+.settings-status[data-state="ok"] { color: var(--green); }
+.settings-status[data-state="busy"] { color: var(--yellow); }
+.settings-llm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-llm-panel { display: flex; flex-direction: column; gap: 10px; }
+.settings-llm-panel[hidden],
+.settings-llm-panel [hidden],
+.settings-llm-mode .field[hidden] { display: none !important; }
+.settings-llm-mode { margin-bottom: 2px; }
+.settings-foot { justify-content: space-between; align-items: center; gap: 12px; }
+.settings-foot .hint { margin: 0; }

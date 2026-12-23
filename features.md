@@ -191,9 +191,23 @@ Open **More → Test Flow**. A **Test Flow** tab opens in the open-tabs strip ab
 
 ## 9. Test Matrix
 
-Open **More → Test Matrix**. A **Test Matrix** tab opens in the open-tabs strip above the request editor. Write Mermaid syntax in the editor and press **Render** (the diagram also updates as you type). Bad syntax shows an error message above the empty preview. Press **Bottom** / **Side** to switch the rendered diagram between below the editor and beside the editor. Press **Open in new tab** to open Test Matrix full screen in a new browser tab. Click **✕** in the Test Matrix header, the tab **✕**, or press **Esc** to close the tab. The layout choice is stored in `localStorage` (`mp-testmatrix-layout`). The Mermaid library is bundled in `static/mermaid.min.js`.
+Open **More → Test Matrix**. A **Test Matrix** tab opens in the open-tabs strip above the request editor. Write Mermaid syntax in the editor and press **Render** (the diagram also updates as you type). Press **Matrix** to make tables from the syntax: flowchart nodes and connections, sequence participants/messages/notes, class members and relationships, state descriptions and transitions, ER entities and relationships, pie slices, and gantt tasks. Other diagram types become a table of lines. For a sequenceDiagram, each participant ID gets its own color in the Participants, Messages and Notes tables. Press **E2E Trace** to flatten each round-trip call chain (for example X→Y, Y→Z, Z→Any, Any→X) into one row, with each participant ID as a column title. Write the matrix name and press **Save** to keep the syntax in this browser (`localStorage`, key `mp-testmatrix-saved`). Press **List** to show saved matrices; click one to load it, or click **✕** to delete it. Press **New** to start again from the default syntax. Press **Diagram** to show or hide the Mermaid syntax. Click **Render** to show and render the diagram, and click it again to hide the rendered pane. Bad syntax shows an error message above the empty preview. Press **Bottom** / **Side** to switch the rendered diagram between below the editor and beside the editor. Press **Open in new tab** to open Test Matrix full screen in a new browser tab. Click **✕** in the Test Matrix header, the tab **✕**, or press **Esc** to close the tab. The layout choice is stored in `localStorage` (`mp-testmatrix-layout`). The Mermaid library is bundled in `static/mermaid.min.js`.
 
-## 10. Request History
+## 10. Settings and AI Chat
+
+Open **More → Settings**. The window saves to `localStorage` (`mp-settings`) in this browser.
+
+- **Default modes:** **After Send, show** picks Response body, Response headers, Test results or Logs (default Response body). **Response body view** picks Pretty or Raw. **Response position** picks Bottom or Right side and moves the response at once.
+- **Features:** untick a feature to hide it. This covers Run collection, Test data, Test Flow, Test Matrix, History, Check Diff, Proxy, Export, Keyboard shortcuts and AI chat. Tick it again to show it.
+- **LLM connections:** pick **Source** (Cloud or Local), then pick a provider.
+  - **Cloud → Claude:** set API key, Model and Base URL (default `https://api.anthropic.com`). **Connect** checks the key with the models endpoint.
+  - **Cloud → Gemini:** set API key, Model and Base URL (default `https://generativelanguage.googleapis.com`). **Connect** checks the key with the models endpoint.
+  - **Local → Ollama or llama.cpp:** pick **Local mode**.
+    - **Connect to a server:** set only **IP:port** (Ollama default `127.0.0.1:11434`, llama.cpp default `127.0.0.1:8080`) and press **Connect**. Connect lists models and picks the first one when no model is set. Ollama loads one model at a time: switching models unloads the previous model.
+    - **Start a server:** set **IP:port** and the **CLI command** (default `ollama serve` or `llama-server -m /models/model.gguf`). The app allows only server commands: `ollama serve` (or `llama serve`) for Ollama, and `llama serve` or `llama-server` with a model (`-m` path) for llama.cpp. **Start server** runs the command and connects; **Stop server** stops the server started this way. For Ollama, the app sets `OLLAMA_HOST` from IP:port. For llama.cpp, the app adds `--host` and `--port` from IP:port when the command does not have them. `llama serve` runs router mode and loads one model at a time (the app adds `--models-max 1` and unloads the previous model when you switch). `llama-server` serves one model; stop, then start again with a new model to change it.
+- **AI chat:** when no request tab is open and no tool tab is shown, the workspace shows **AI chat** instead of the request editor. The **LLM** list shows all models from all connected providers. For llama.cpp, the cached models come from `llama cli --cache-list`; the selected model loads on demand, one model at a time. Pick an LLM, write a prompt and press **Send**. While the model runs, **Send** is hidden and **Stop** is shown. **Stop** ends the wait and marks the reply **Stopped.** **Clear chat** removes the messages and stops a run. Chat sends the earlier messages as context. **Settings** opens the connection window. Open a request tab to return to the request editor; close all request tabs to see the chat again.
+
+## 11. Request History
 
 Open **More → History**.
 
@@ -204,7 +218,7 @@ Open **More → History**.
 - If the collection or request is gone, the row makes a copy in the active collection. It copies the method, URL, headers, body type, body fields and request options. Raw, x-www-form-urlencoded, form-data and binary files keep their body mode. The URL has the variables resolved.
 - **Clear history** removes all entries.
 
-## 11. Interface and Storage
+## 12. Interface and Storage
 
 - **Keyboard shortcuts:** **Ctrl+Enter** sends the open request, **Ctrl+S** saves it, **Ctrl+K** focuses the URL, **Ctrl+B** shows or hides the sidebar, and **Alt+]** / **Alt+[** switch open tabs. **Esc** closes the open window (it does not close a running collection run). On macOS, use Cmd instead of Ctrl. **More → Keyboard shortcuts** lists them. Shortcuts are off while a window is open, except Esc. The browser save dialog does not open.
 - **Save status:** a small label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed**.
@@ -226,7 +240,7 @@ Open **More → History**.
 
 The `data/` folder is created on the first write and is ignored by git. Each file is saved with a temp-file write and a rename, and the last good copy stays as `<name>.json.bak`. If a file is broken, the app reads the backup copy.
 
-## 12. Proxy
+## 13. Proxy
 
 Open **More → Proxy** to capture API calls through a local proxy, edit calls at breakpoints, send calls to a mock endpoint, and save captured calls into a new collection. A **Proxy** tab opens in the open-tabs strip above the request editor and shows the Proxy panel in the workspace. Click a request tab to go back to a request; the Proxy tab stays open. Press **Show beside request** to keep the request and response panes visible with the Proxy panel docked on the right side of the same window. Press **Show as tab** to return the Proxy panel to its own tab. Press **Open in new tab** to open the Proxy panel full screen in a new browser tab; the Proxy tab in the current window closes after the new tab opens. Click **✕** in the Proxy header, the tab **✕**, or press **Esc** to close the Proxy tab. The proxy keeps running after the tab closes.
 
@@ -252,5 +266,7 @@ Open **More → Proxy** to capture API calls through a local proxy, edit calls a
 | History | Open **More → History** to reopen a request you sent before |
 | Reuse | Build a dataset in **Test data**, link it in **Test Flow** |
 | Diagram | Open **More → Test Matrix**, write Mermaid syntax and press **Render** |
+| Settings | Open **More → Settings** to pick default response modes, hide or show features, and connect local or cloud LLMs |
+| Chat | Close all request tabs to see **AI chat**; pick a connected LLM, write a prompt and press **Send** or **Stop** |
 | Share | **More → Export…** → export collections and environments |
 | Proxy | **More → Proxy** → set IP and port → **Start**; download and trust the CA for HTTPS; capture, edit at breakpoints or redirect to a mock; stop and save selected calls |

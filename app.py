@@ -10,8 +10,11 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from http.cookiejar import Cookie
@@ -2188,6 +2191,472 @@ def proxy_save_collection():
     entries.append(entry)
     save_collections(entries)
     return jsonify({"id": entry["id"], "name": name, "requestCount": count_requests(collection)}), 201
+
+
+# --------------------------------------------------------------------------- #
+# LLM providers and local model servers
+# --------------------------------------------------------------------------- #
+LLM_LOCAL_LOCK = threading.Lock()
+LLM_LOCAL_STATE = {
+    "ollama": {"process": None, "modelPath": "", "command": None},
+    "llamacpp": {"process": None, "modelPath": "", "command": None},
+}
+LLM_LOADED = {"ollama_model": None, "llamacpp_model": None}
+
+# The app is local. Keep local binary names short and check the service URL before use.
+LLM_PROVIDER_DEFAULTS = {
+    "ollama": "http://127.0.0.1:11434",
+    "llamacpp": "http://127.0.0.1:8080",
+    "claude": "https://api.anthropic.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+}
+
+
+def _llm_base_url(value, default):
+    url = str(value or default).strip().rstrip("/")
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("Base URL must start with http:// or https://")
+    return url
+
+
+def _llm_host_port(base_url, default_port):
+    parts = urlsplit(base_url)
+    host = parts.hostname or "127.0.0.1"
+    port = parts.port or default_port
+    return host, port
+
+
+def _llm_service_ready(url, timeout=2.0):
+    try:
+        response = requests.get(url, timeout=timeout)
+        return response.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def _llm_wait_ready(url, timeout=15.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if _llm_service_ready(url, timeout=1.0):
+            return True
+        time.sleep(0.3)
+    return False
+
+
+def _llm_models(payload):
+    provider = str(payload.get("provider") or "").strip().lower()
+    if provider == "ollama":
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["ollama"])
+        response = requests.get(base + "/api/tags", timeout=4)
+        response.raise_for_status()
+        data = response.json() or {}
+        return [str(item.get("name")) for item in data.get("models") or [] if isinstance(item, dict) and item.get("name")]
+    if provider == "llamacpp":
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["llamacpp"])
+        try:
+            response = requests.get(base + "/v1/models", timeout=4)
+            response.raise_for_status()
+            data = response.json() or {}
+            models = [str(item.get("id")) for item in data.get("data") or [] if isinstance(item, dict) and item.get("id")]
+            return models or ["local"]
+        except requests.RequestException:
+            response = requests.get(base + "/health", timeout=4)
+            response.raise_for_status()
+            return ["local"]
+    if provider == "claude":
+        api_key = str(payload.get("apiKey") or "").strip()
+        if not api_key:
+            raise ValueError("Claude API key is required")
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["claude"])
+        response = requests.get(
+            base + "/v1/models",
+            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+            timeout=10,
+        )
+        response.raise_for_status()
+        data = response.json() or {}
+        return [str(item.get("id")) for item in data.get("data") or [] if isinstance(item, dict) and item.get("id")]
+    if provider == "gemini":
+        api_key = str(payload.get("apiKey") or "").strip()
+        if not api_key:
+            raise ValueError("Gemini API key is required")
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["gemini"])
+        response = requests.get(base + "/v1beta/models", params={"key": api_key}, timeout=10)
+        response.raise_for_status()
+        data = response.json() or {}
+        models = []
+        for item in data.get("models") or []:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            if name:
+                models.append(name.rsplit("/", 1)[-1])
+        return models
+    raise ValueError("Unknown LLM provider")
+
+
+@app.post("/api/llm/connect")
+def llm_connect():
+    payload = request.get_json(silent=True) or {}
+    provider = str(payload.get("provider") or "").strip().lower()
+    try:
+        models = _llm_models(payload)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except requests.RequestException as exc:
+        return jsonify({"error": f"Could not connect: {exc}"}), 502
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": f"Unexpected connect response: {exc}"}), 502
+    labels = {"ollama": "Ollama", "llamacpp": "llama.cpp", "claude": "Claude", "gemini": "Gemini"}
+    return jsonify({
+        "ok": True,
+        "models": models,
+        "message": f"Connected to {labels.get(provider, provider)}" + (f" ({len(models)} models)" if models else ""),
+    })
+
+
+def _llm_ollama_chat(base, model, messages, timeout):
+    with LLM_LOCAL_LOCK:
+        previous = LLM_LOADED.get("ollama_model")
+        if previous and previous != model:
+            try:
+                requests.post(base + "/api/generate", json={"model": previous, "keep_alive": 0}, timeout=5)
+            except requests.RequestException:
+                pass
+        LLM_LOADED["ollama_model"] = model
+    response = requests.post(
+        base + "/api/chat",
+        json={"model": model, "messages": messages, "stream": False},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    data = response.json() or {}
+    message = data.get("message") if isinstance(data, dict) else None
+    return str((message or {}).get("content") or "")
+
+
+def _llm_llamacpp_chat(base, model, messages, timeout):
+    with LLM_LOCAL_LOCK:
+        previous = LLM_LOADED.get("llamacpp_model")
+        if previous and previous != model:
+            try:
+                requests.post(base + "/models/unload", json={"model": previous}, timeout=5)
+            except requests.RequestException:
+                pass
+        LLM_LOADED["llamacpp_model"] = model
+    body = {"messages": messages, "stream": False}
+    if model:
+        body["model"] = model
+    response = requests.post(base + "/v1/chat/completions", json=body, timeout=timeout)
+    response.raise_for_status()
+    data = response.json() or {}
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    return str(message.get("content") or "")
+
+
+def _llm_claude_chat(base, api_key, model, messages, timeout):
+    if not api_key:
+        raise ValueError("Claude API key is required")
+    system_parts = [str(item.get("content") or "") for item in messages if item.get("role") == "system"]
+    conversation = [
+        {"role": item["role"], "content": str(item.get("content") or "")}
+        for item in messages
+        if item.get("role") in ("user", "assistant")
+    ]
+    body = {"model": model or "claude-sonnet-4-5", "max_tokens": 2048, "messages": conversation}
+    if system_parts:
+        body["system"] = "\n\n".join(system_parts)
+    response = requests.post(
+        base + "/v1/messages",
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        json=body,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    data = response.json() or {}
+    blocks = data.get("content") or []
+    return "".join(str(block.get("text") or "") for block in blocks if isinstance(block, dict) and block.get("type") == "text")
+
+
+def _llm_gemini_chat(base, api_key, model, messages, timeout):
+    if not api_key:
+        raise ValueError("Gemini API key is required")
+    system_parts = []
+    contents = []
+    for item in messages:
+        role = item.get("role")
+        text = str(item.get("content") or "")
+        if role == "system":
+            system_parts.append(text)
+        elif role in ("user", "assistant"):
+            contents.append({
+                "role": "model" if role == "assistant" else "user",
+                "parts": [{"text": text}],
+            })
+    body = {"contents": contents}
+    if system_parts:
+        body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+    model_name = quote(model or "gemini-2.5-flash", safe="")
+    response = requests.post(
+        f"{base}/v1beta/models/{model_name}:generateContent",
+        params={"key": api_key},
+        json=body,
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    data = response.json() or {}
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return ""
+    parts = ((candidates[0].get("content") or {}).get("parts") or [])
+    return "".join(str(part.get("text") or "") for part in parts if isinstance(part, dict))
+
+
+@app.post("/api/llm/chat")
+def llm_chat():
+    payload = request.get_json(silent=True) or {}
+    provider = str(payload.get("provider") or "").strip().lower()
+    raw_messages = payload.get("messages")
+    if not isinstance(raw_messages, list) or not raw_messages:
+        return jsonify({"error": "messages must be a non-empty list"}), 400
+    messages = []
+    for item in raw_messages:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "")
+        content = str(item.get("content") or "")
+        if role in ("system", "user", "assistant") and content.strip():
+            messages.append({"role": role, "content": content})
+    if not any(item["role"] == "user" for item in messages):
+        return jsonify({"error": "Add a user prompt first"}), 400
+    model = str(payload.get("model") or "").strip()
+    api_key = str(payload.get("apiKey") or "").strip()
+    try:
+        timeout = float(payload.get("timeoutSeconds") or 180)
+    except (TypeError, ValueError):
+        timeout = 180
+    timeout = max(5.0, min(timeout, 600.0))
+    try:
+        if provider == "ollama":
+            if not model:
+                return jsonify({"error": "Pick an Ollama model first"}), 400
+            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["ollama"])
+            text = _llm_ollama_chat(base, model, messages, timeout)
+        elif provider == "llamacpp":
+            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["llamacpp"])
+            text = _llm_llamacpp_chat(base, model, messages, timeout)
+        elif provider == "claude":
+            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["claude"])
+            text = _llm_claude_chat(base, api_key, model, messages, timeout)
+        elif provider == "gemini":
+            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["gemini"])
+            text = _llm_gemini_chat(base, api_key, model, messages, timeout)
+        else:
+            return jsonify({"error": "Unknown LLM provider"}), 400
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except requests.RequestException as exc:
+        return jsonify({"error": f"LLM request failed: {exc}"}), 502
+    except (KeyError, TypeError, ValueError, IndexError) as exc:
+        return jsonify({"error": f"Unexpected LLM response: {exc}"}), 502
+    return jsonify({"text": text, "provider": provider, "model": model})
+
+
+@app.post("/api/llm/local/start")
+def llm_local_start():
+    payload = request.get_json(silent=True) or {}
+    provider = str(payload.get("provider") or "").strip().lower()
+    if provider not in ("ollama", "llamacpp"):
+        return jsonify({"error": "provider must be 'ollama' or 'llamacpp'"}), 400
+    try:
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS[provider])
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    host, port = _llm_host_port(base, 11434 if provider == "ollama" else 8080)
+    cli_command = str(payload.get("cliCommand") or "").strip()
+    model_path = str(payload.get("modelPath") or "").strip()
+    if cli_command:
+        try:
+            command = shlex.split(cli_command)
+        except ValueError as exc:
+            return jsonify({"error": f"Invalid CLI command: {exc}"}), 400
+        if not command:
+            return jsonify({"error": "CLI command is required"}), 400
+        binary_name = os.path.basename(command[0]).lower()
+        if provider == "ollama":
+            if binary_name not in ("ollama", "llama"):
+                return jsonify({"error": "CLI command must be 'ollama serve' (or 'llama serve')"}), 400
+            if len(command) == 1:
+                command.append("serve")
+            if len(command) != 2 or command[1] != "serve":
+                return jsonify({"error": "CLI command must be 'ollama serve' (or 'llama serve')"}), 400
+        else:
+            if binary_name in ("llama", "llama.exe"):
+                if len(command) == 1:
+                    command.append("serve")
+                if len(command) != 2 or command[1] != "serve":
+                    return jsonify({"error": "CLI command must be 'llama serve' or 'llama-server -m <model>' for llama.cpp"}), 400
+            elif binary_name in ("llama-server", "llama-server.exe"):
+                has_model = any(token in ("-m", "--model") or token.startswith("--model=") for token in command)
+                if not has_model:
+                    if not model_path:
+                        return jsonify({"error": "CLI command must include a model (-m path) for llama.cpp"}), 400
+                    command.extend(["-m", model_path])
+            else:
+                return jsonify({"error": "CLI command must be 'llama serve' or 'llama-server -m <model>' for llama.cpp"}), 400
+            if "--host" not in command and not any(token.startswith("--host=") for token in command):
+                command.extend(["--host", host])
+            if "--port" not in command and not any(token.startswith("--port=") for token in command):
+                command.extend(["--port", str(port)])
+            if binary_name in ("llama", "llama.exe") and "--models-max" not in command and not any(token.startswith("--models-max=") for token in command):
+                command.extend(["--models-max", "1"])
+    else:
+        binary = str(payload.get("binaryPath") or ("ollama" if provider == "ollama" else "llama-server")).strip()
+        if not binary:
+            return jsonify({"error": "Binary path is required"}), 400
+        if os.path.basename(binary).lower() not in (("ollama", "llama") if provider == "ollama" else ("llama-server", "llama-server.exe", "llama")):
+            return jsonify({"error": "Binary must be 'ollama' (or 'llama')" if provider == "ollama" else "Binary must be 'llama-server'"}), 400
+        if provider == "llamacpp" and not model_path:
+            return jsonify({"error": "Model file path is required for llama.cpp"}), 400
+        if provider == "ollama":
+            command = [binary, "serve"]
+        else:
+            command = [binary, "-m", model_path, "--host", host, "--port", str(port)]
+    ready_url = base + ("/api/tags" if provider == "ollama" else "/health")
+    with LLM_LOCAL_LOCK:
+        info = LLM_LOCAL_STATE[provider]
+        existing = info.get("process")
+        if existing is not None and existing.poll() is None:
+            if command != info.get("command"):
+                existing.terminate()
+                try:
+                    existing.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    existing.kill()
+                info["process"] = None
+            else:
+                return jsonify({"ok": True, "alreadyRunning": True, "message": f"{provider} server is already running"})
+        if _llm_service_ready(ready_url, timeout=1.0):
+            return jsonify({"ok": True, "alreadyRunning": True, "message": f"{provider} server is already running"})
+        env = os.environ.copy()
+        if provider == "ollama":
+            env["OLLAMA_HOST"] = f"{host}:{port}"
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+        except (OSError, ValueError) as exc:
+            return jsonify({"error": f"Could not start {provider} server: {exc}"}), 502
+        info["process"] = process
+        info["command"] = list(command)
+        info["modelPath"] = model_path
+        if not _llm_wait_ready(ready_url, timeout=15.0 if provider == "ollama" else 30.0):
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            info["process"] = None
+            info["command"] = None
+            info["modelPath"] = ""
+            if provider == "ollama":
+                LLM_LOADED["ollama_model"] = None
+            else:
+                LLM_LOADED["llamacpp_model"] = None
+            return jsonify({"error": f"{provider} server did not start in time. Check the CLI command and IP:port."}), 502
+    return jsonify({"ok": True, "message": f"{'Ollama' if provider == 'ollama' else 'llama.cpp'} server started"})
+
+
+@app.post("/api/llm/local/stop")
+def llm_local_stop():
+    payload = request.get_json(silent=True) or {}
+    provider = str(payload.get("provider") or "").strip().lower()
+    if provider not in ("ollama", "llamacpp"):
+        return jsonify({"error": "provider must be 'ollama' or 'llamacpp'"}), 400
+    with LLM_LOCAL_LOCK:
+        info = LLM_LOCAL_STATE[provider]
+        process = info.get("process")
+        info["process"] = None
+        info["command"] = None
+        info["modelPath"] = ""
+        if provider == "ollama":
+            LLM_LOADED["ollama_model"] = None
+        else:
+            LLM_LOADED["llamacpp_model"] = None
+        if process is None or process.poll() is not None:
+            return jsonify({"ok": True, "message": f"No {provider} server started by Mini Postman is running"})
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+    return jsonify({"ok": True, "message": f"{'Ollama' if provider == 'ollama' else 'llama.cpp'} server stopped"})
+
+
+def _llama_cache_list_models(cli_command):
+    try:
+        cmd = shlex.split(cli_command) if cli_command else ["llama"]
+    except ValueError:
+        return []
+    binary = cmd[0] if cmd else "llama"
+    base = os.path.basename(binary).lower()
+    if base in ("llama", "llama.exe"):
+        argv = [binary, "cli", "--cache-list"]
+    elif base in ("llama-server", "llama-server.exe", "llama-cli", "llama-cli.exe"):
+        argv = [binary, "--cache-list"]
+    else:
+        return []
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    models = []
+    for line in (result.stdout or "").splitlines():
+        head, dot, rest = line.strip().partition(".")
+        if dot and head.isdigit() and rest.strip():
+            models.append(rest.strip())
+    return models
+
+
+@app.post("/api/llm/local/models")
+def llm_local_models():
+    payload = request.get_json(silent=True) or {}
+    provider = str(payload.get("provider") or "").strip().lower()
+    if provider != "llamacpp":
+        return jsonify({"error": "provider must be 'llamacpp'"}), 400
+    cli_command = str(payload.get("cliCommand") or "").strip()
+    try:
+        cmd = shlex.split(cli_command) if cli_command else ["llama"]
+    except ValueError as exc:
+        return jsonify({"error": f"Invalid CLI command: {exc}"}), 400
+    binary_name = os.path.basename(cmd[0] if cmd else "llama").lower()
+    if binary_name not in ("llama", "llama.exe", "llama-server", "llama-server.exe", "llama-cli", "llama-cli.exe"):
+        return jsonify({"error": "CLI command must use 'llama' or 'llama-server'"}), 400
+    return jsonify({"ok": True, "models": _llama_cache_list_models(cli_command)})
+
+
+@app.get("/api/llm/local/status")
+def llm_local_status():
+    with LLM_LOCAL_LOCK:
+        out = {}
+        for provider, info in LLM_LOCAL_STATE.items():
+            process = info.get("process")
+            out[provider] = {
+                "running": bool(process is not None and process.poll() is None),
+                "modelPath": info.get("modelPath") or "",
+            }
+        return jsonify(out)
 
 
 if __name__ == "__main__":

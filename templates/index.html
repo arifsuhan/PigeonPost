@@ -67,6 +67,7 @@
           <button id="diffMoreBtn" class="menu-item" type="button">Check Diff</button>
           <button id="proxyBtn" class="menu-item" type="button">Proxy</button>
           <button id="exportBtn" class="menu-item" type="button">Export…</button>
+          <button id="settingsBtn" class="menu-item" type="button">Settings</button>
           <button id="shortcutsBtn" class="menu-item" type="button">Keyboard shortcuts</button>
         </div>
       </div>
@@ -354,6 +355,32 @@
           <pre id="consoleLogs" class="output"></pre>
         </div>
       </div>
+
+      <section id="chatPane" class="chat-pane" hidden aria-label="AI chat">
+        <div class="chat-head">
+          <div>
+            <h2>AI chat</h2>
+            <p class="hint">No request is open. Ask any connected LLM. Open a request tab to use the request editor again.</p>
+          </div>
+          <button id="chatSettingsBtn" class="btn small ghost" type="button">Settings</button>
+        </div>
+        <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+        <div class="chat-composer">
+          <div class="chat-composer-top">
+            <label class="field chat-model-field">
+              <span class="field-label">LLM</span>
+              <select id="chatModelSelect"></select>
+            </label>
+            <span id="chatStatus" class="meta"></span>
+          </div>
+          <textarea id="chatPrompt" class="chat-prompt" rows="3" placeholder="Write a prompt…" spellcheck="false"></textarea>
+          <div class="chat-actions">
+            <button id="chatSendBtn" class="btn primary" type="button">Send</button>
+            <button id="chatStopBtn" class="btn ghost danger" type="button" hidden>Stop</button>
+            <button id="chatClearBtn" class="btn small ghost" type="button">Clear chat</button>
+          </div>
+        </div>
+      </section>
     </section>
 
     <!-- Proxy: docked beside the request and response panes -->
@@ -821,24 +848,39 @@
       <div class="modal-head">
         <h3>Test Matrix</h3>
         <div class="ds-head-actions">
+          <button id="testMatrixDiagramBtn" class="btn small ghost" type="button" title="Hide the Mermaid syntax" aria-pressed="true">Diagram</button>
+          <button id="testMatrixMatrixBtn" class="btn small ghost" type="button" title="Make a table from the Mermaid syntax">Matrix</button>
+          <button id="testMatrixE2EBtn" class="btn small ghost" type="button" title="Flatten each round-trip call chain into one row" aria-pressed="false">E2E Trace</button>
           <button id="testMatrixLayoutBtn" class="btn small ghost" type="button" title="Show the rendered diagram at the bottom">Bottom</button>
-          <button id="testMatrixRenderBtn" class="btn small" type="button">Render</button>
+          <button id="testMatrixRenderBtn" class="btn small" type="button" title="Render the diagram. Click again to hide it." aria-pressed="true">Render</button>
           <button id="testMatrixOpenTabBtn" class="btn small ghost" type="button" title="Open Test Matrix in a new browser tab">Open in new tab</button>
           <button class="icon-btn" data-close="testMatrixModal" type="button" title="Close Test Matrix" aria-label="Close Test Matrix">✕</button>
         </div>
       </div>
 
+      <div class="matrix-saved-tools">
+        <input id="testMatrixName" type="text" placeholder="Matrix name" aria-label="Matrix name" autocomplete="off" spellcheck="false" />
+        <button id="testMatrixSaveBtn" class="btn small" type="button" title="Save this matrix to the list">Save</button>
+        <button id="testMatrixListBtn" class="btn small ghost" type="button" title="Show saved matrices" aria-pressed="false">List</button>
+        <button id="testMatrixNewBtn" class="btn small ghost" type="button" title="Start a new matrix">New</button>
+      </div>
+      <div id="testMatrixSavedList" class="matrix-saved-list" hidden></div>
+
       <div id="testMatrixBody" class="matrix-diagram-body side">
-        <label class="field matrix-diagram-source">
+        <label id="testMatrixSourceWrap" class="field matrix-diagram-source">
           <span class="field-label">Mermaid syntax</span>
           <textarea id="testMatrixInput" class="code" spellcheck="false" autocomplete="off"></textarea>
         </label>
-        <div class="matrix-diagram-preview-wrap">
+        <div id="testMatrixPreviewWrap" class="matrix-diagram-preview-wrap">
           <span class="field-label">Rendered</span>
           <div id="testMatrixPreview" class="matrix-diagram-preview">
             <p class="empty">Write Mermaid syntax and press Render.</p>
           </div>
         </div>
+      </div>
+      <div id="testMatrixTableWrap" class="matrix-diagram-table-wrap" hidden>
+        <span class="field-label">Matrix</span>
+        <div id="testMatrixTable" class="matrix-diagram-table"></div>
       </div>
     </div>
   </div>
@@ -1016,6 +1058,194 @@
       <div class="modal-foot">
         <button id="clearHistoryBtn" class="btn ghost danger" type="button">Clear history</button>
         <button class="btn primary" type="button" data-close="historyModal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <div id="settingsModal" class="modal" hidden>
+    <div class="modal-card wider settings-card">
+      <div class="modal-head">
+        <h3>Settings</h3>
+        <button class="icon-btn" data-close="settingsModal" type="button" title="Close Settings" aria-label="Close Settings">✕</button>
+      </div>
+
+      <section class="settings-section">
+        <h4>Default modes</h4>
+        <p class="hint">These choices apply to Send and the whole app.</p>
+        <div class="settings-grid">
+          <label class="field">
+            <span class="field-label">After Send, show</span>
+            <select id="settingResponseTab">
+              <option value="body">Response body</option>
+              <option value="headers">Response headers</option>
+              <option value="tests">Test results</option>
+              <option value="logs">Logs</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Response body view</span>
+            <select id="settingResponseView">
+              <option value="pretty">Pretty</option>
+              <option value="raw">Raw</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Response position</span>
+            <select id="settingResponseSide">
+              <option value="bottom">Bottom</option>
+              <option value="right">Right side</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <h4>Features</h4>
+        <p class="hint">Untick a feature to hide it from the menu or workspace.</p>
+        <div id="settingsFeatureList" class="settings-feature-list"></div>
+      </section>
+
+      <section class="settings-section">
+        <h4>LLM connections</h4>
+        <p class="hint">Pick Cloud or Local. A local server loads one model at a time.</p>
+
+        <div class="settings-grid settings-llm-mode">
+          <label class="field">
+            <span class="field-label">Source</span>
+            <select id="settingLlmSource">
+              <option value="cloud">Cloud</option>
+              <option value="local">Local</option>
+            </select>
+          </label>
+          <label class="field" id="settingCloudProviderField">
+            <span class="field-label">Provider</span>
+            <select id="settingCloudProvider">
+              <option value="claude">Claude</option>
+              <option value="gemini">Gemini</option>
+            </select>
+          </label>
+          <label class="field" id="settingLocalProviderField" hidden>
+            <span class="field-label">Provider</span>
+            <select id="settingLocalProvider">
+              <option value="ollama">Ollama</option>
+              <option value="llamacpp">llama.cpp</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="settingsCloudPanel" class="settings-llm-panel">
+          <div class="settings-llm-block" data-cloud-provider="claude">
+            <div class="settings-llm-head">
+              <h5>Claude</h5>
+              <span id="claudeStatus" class="settings-status">Not connected</span>
+            </div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">API key</span>
+                <input id="settingClaudeKey" type="password" spellcheck="false" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span class="field-label">Model</span>
+                <input id="settingClaudeModel" type="text" list="claudeModelList" placeholder="claude-sonnet-4-5" spellcheck="false" autocomplete="off" />
+                <datalist id="claudeModelList"></datalist>
+              </label>
+              <label class="field">
+                <span class="field-label">Base URL</span>
+                <input id="settingClaudeUrl" type="text" value="https://api.anthropic.com" spellcheck="false" autocomplete="off" />
+              </label>
+            </div>
+            <div class="settings-llm-actions">
+              <button id="claudeConnectBtn" class="btn small ghost" type="button">Connect</button>
+            </div>
+          </div>
+
+          <div class="settings-llm-block" data-cloud-provider="gemini" hidden>
+            <div class="settings-llm-head">
+              <h5>Gemini</h5>
+              <span id="geminiStatus" class="settings-status">Not connected</span>
+            </div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">API key</span>
+                <input id="settingGeminiKey" type="password" spellcheck="false" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span class="field-label">Model</span>
+                <input id="settingGeminiModel" type="text" list="geminiModelList" placeholder="gemini-2.5-flash" spellcheck="false" autocomplete="off" />
+                <datalist id="geminiModelList"></datalist>
+              </label>
+              <label class="field">
+                <span class="field-label">Base URL</span>
+                <input id="settingGeminiUrl" type="text" value="https://generativelanguage.googleapis.com" spellcheck="false" autocomplete="off" />
+              </label>
+            </div>
+            <div class="settings-llm-actions">
+              <button id="geminiConnectBtn" class="btn small ghost" type="button">Connect</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="settingsLocalPanel" class="settings-llm-panel" hidden>
+          <div class="settings-grid settings-llm-mode">
+            <label class="field">
+              <span class="field-label">Local mode</span>
+              <select id="settingLocalMode">
+                <option value="connect">Connect to a server</option>
+                <option value="server">Start a server</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="settings-llm-block" data-local-provider="ollama">
+            <div class="settings-llm-head">
+              <h5>Ollama</h5>
+              <span id="ollamaStatus" class="settings-status">Not connected</span>
+            </div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">IP:port</span>
+                <input id="settingOllamaUrl" type="text" value="127.0.0.1:11434" placeholder="127.0.0.1:11434" spellcheck="false" autocomplete="off" />
+              </label>
+              <label class="field local-server-only" hidden>
+                <span class="field-label">CLI command</span>
+                <input id="settingOllamaCli" type="text" value="ollama serve" placeholder="ollama serve" spellcheck="false" autocomplete="off" />
+              </label>
+            </div>
+            <div class="settings-llm-actions">
+              <button id="ollamaConnectBtn" class="btn small ghost local-connect-only" type="button">Connect</button>
+              <button id="ollamaStartBtn" class="btn small ghost local-server-only" type="button" hidden>Start server</button>
+              <button id="ollamaStopBtn" class="btn small ghost local-server-only" type="button" hidden>Stop server</button>
+            </div>
+          </div>
+
+          <div class="settings-llm-block" data-local-provider="llamacpp" hidden>
+            <div class="settings-llm-head">
+              <h5>llama.cpp</h5>
+              <span id="llamacppStatus" class="settings-status">Not connected</span>
+            </div>
+            <div class="settings-grid">
+              <label class="field">
+                <span class="field-label">IP:port</span>
+                <input id="settingLlamacppUrl" type="text" value="127.0.0.1:8080" placeholder="127.0.0.1:8080" spellcheck="false" autocomplete="off" />
+              </label>
+              <label class="field local-server-only" hidden>
+                <span class="field-label">CLI command</span>
+                <input id="settingLlamacppCli" type="text" value="llama-server -m /models/model.gguf" placeholder="llama-server -m /models/model.gguf" spellcheck="false" autocomplete="off" />
+              </label>
+            </div>
+            <div class="settings-llm-actions">
+              <button id="llamacppConnectBtn" class="btn small ghost local-connect-only" type="button">Connect</button>
+              <button id="llamacppStartBtn" class="btn small ghost local-server-only" type="button" hidden>Start server</button>
+              <button id="llamacppStopBtn" class="btn small ghost local-server-only" type="button" hidden>Stop server</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="modal-foot settings-foot">
+        <span class="hint">Settings and API keys stay in this browser.</span>
+        <button class="btn primary" type="button" data-close="settingsModal">Done</button>
       </div>
     </div>
   </div>
