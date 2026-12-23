@@ -154,7 +154,8 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Work with the response body | In the response **Body** tab toolbar: **Pretty** / **Raw** toggles JSON pretty view and the exact text, **Search** finds matches with a count and **Prev** / **Next**, **Copy** copies the shown text, **Save** downloads it as a file |
 | Add a starter test script | **Insert starter tests** in the **Tests** tab (new requests get one automatically) |
 | Generate reusable test data | **More** menu in the top bar → **Test data** — a **Test data** tab opens in the open-tabs strip; press **Open in new tab** to open it in a new browser tab. Modes: Manual grid, Script, Regex or Rule |
-| Build a test matrix | **More** menu in the top bar → **Test matrix** — link a collection's APIs to generated data cases. In a collection run that uses the matrix dataset, each matrix cell becomes a check: a 3-digit number must match the status code, other text must be in the response body |
+| Build a test flow | **More** menu in the top bar → **Test Flow** — a **Test Flow** tab opens in the open-tabs strip; press **Open in new tab** to open it in a new browser tab. Link a collection's APIs to generated data cases. In a collection run that uses the flow dataset, each cell becomes a check: a 3-digit number must match the status code, other text must be in the response body |
+| Draw a test matrix | **More** menu in the top bar → **Test Matrix** — a **Test Matrix** tab opens in the open-tabs strip; press **Open in new tab** to open it in a new browser tab. Write Mermaid syntax and press **Render**. Press **Bottom** / **Side** to switch where the rendered diagram shows |
 | Run selected requests | **Run collection** in the top bar (or **More → Run collection**, or the **...** menu on a collection/folder) opens a window that lists every request in the selected collection (or just the folder), all ticked. The **Collection** and **Environment** lists beside **Dataset use** let you run any collection with any environment without changing the main window. Untick the ones you do not want, or press **Select all** / **Clear all**. Set **Delay (ms)** between requests (default 250, range 0–5000) if you want pauses. Set **Times** on any request (default 1) to run it again. Use **Dataset use** to pick **No dataset**, **Same dataset for all** (choose one dataset) or **Different dataset for each request** (each request has its own dataset list, default **No dataset**, and a request with a linked dataset starts with it selected). With a dataset, each request runs once per dataset row and each row field becomes a `{{field}}` variable; each repeat runs all rows. A row field named `headers_{key}` replaces the request header with the same key during the run. The window shows one case per request run. Then press **Run N requests** (or **Run N cases**). A progress bar, a live report table and the current request's response (with start and finish time) update after each request. When the run ends, the current request panel hides; click any row of the live table to see that request's full details (status, tests, request, response headers, body, logs); the **Show** list in the results bar filters those details to **All details**, **Response only**, **Response + tests (no headers)** or **All except headers**. After the run, **Export report** in the run window opens the report window with the run results, the **Run** button becomes **Close**, and **Back** beside it returns to the request list with all choices kept. **Cancel** closes the window before a run starts |
 | Stop a collection run | **Stop** in the run window — the request in progress finishes, the next request does not start. The progress line adds **stopped**, and the results so far stay. During a run, **Cancel** and the header ✕ are hidden, and a click on the dimmed background does nothing. **Stop** is the only way out |
 | Retry failed requests | **Retry N failed** in the run window after a run with failures (an error or a failed test). It starts a new run with only those requests (or cases), and keeps the runtime variables from the last run. A retried dataset case uses the same row values. The table and report show only the retry run |
@@ -183,7 +184,7 @@ A progress bar and a live report table fill in as the run goes (the *Create post
 | Manage variables | **Environment** dropdown + **Edit**. Tick **Secret** on a row to show its value as a password field and replace it with `[secret]` in the runner report, saved reports, exports and history. Exported secret values are empty with type `secret` |
 | Set environment variables from scripts | In a **Tests** or **Pre-request** script, call `pm.environment.set("name", "value")`. The value saves to the active environment, or to the environment picked in the run window. With no environment selected, the app creates **Script environment**. `pm.environment.unset` removes a variable and `pm.environment.clear` clears the environment |
 
-Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and matrices save to `data/testdata.json` when you press **Save dataset** / **Save matrix**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Cookies go to `data/cookies.json`, with one jar per environment and one for **Global**. OAuth 2 tokens go to `data/tokens.json`, with one scope per environment and one for **Global**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme. The sidebar width and open state are stored in `localStorage` (`mp-sidebar-width`, `mp-sidebar-collapsed`).
+Every data file is written to a temp file and then renamed into place, so a crash or full disk does not break it. The previous good copy is kept as `<name>.json.bak`, and the app reads that copy when a file is broken. Changes to requests and scripts save automatically back to `data/collections.json` 700 ms after the last edit. If the page closes or reloads during that wait, the pending change is sent before the page goes away. **Save** writes the open request immediately. Test datasets and flows save to `data/testdata.json` when you press **Save dataset** / **Save flow**. Each request sent by **Send** or a run goes to `data/history.json` (newest 50 kept). Each finished collection run goes to `data/reports.json` (newest 10 kept). Cookies go to `data/cookies.json`, with one jar per environment and one for **Global**. OAuth 2 tokens go to `data/tokens.json`, with one scope per environment and one for **Global**. Your theme choice is stored in the browser's `localStorage` (`mp-theme`); on first visit it follows the OS color scheme. The sidebar width and open state are stored in `localStorage` (`mp-sidebar-width`, `mp-sidebar-collapsed`).
 
 ### Proxy capture
 
@@ -209,9 +210,13 @@ The proxy runs inside the Flask process with mitmproxy. Only one proxy session c
 
 Pick a **Collection** and a **Request** to fill the grid fields from the request body params. Tick **Include headers** to add fields named `headers_{key}`. Remove a field with ✕ in its header, or add one with **+ Field**.
 
-### Test matrix
+### Test flow
 
-A matrix links one imported collection to one dataset: every request in the collection becomes a row, every dataset record becomes a case column, and each cell is free text (expected status, note, or value to check). Deleting a dataset also removes matrices that reference it.
+Open **More → Test Flow** in the top bar. A **Test Flow** tab opens in the open-tabs strip above the request editor. Click any request tab to go back to a request; the Test Flow tab stays open. Press **Open in new tab** to open Test Flow full screen in a new browser tab. Click **✕** in the Test Flow header, the tab **✕**, or press **Esc** to close the tab. A flow links one imported collection to one dataset: every request in the collection becomes a row, every dataset record becomes a case column, and each cell is free text (expected status, note, or value to check). Deleting a dataset also removes flows that reference it.
+
+### Test Matrix (Mermaid)
+
+Open **More → Test Matrix** in the top bar. A **Test Matrix** tab opens in the open-tabs strip above the request editor. Write Mermaid syntax and press **Render**; the diagram also updates as you type. Press **Bottom** / **Side** to switch the rendered diagram between below the editor and beside the editor. Press **Open in new tab** to open Test Matrix full screen in a new browser tab. Click **✕** in the Test Matrix header, the tab **✕**, or press **Esc** to close the tab. Bad syntax shows an error message. The Mermaid library is bundled in `static/mermaid.min.js`, so the diagram works offline. The layout choice is stored in `localStorage` (`mp-testmatrix-layout`).
 
 ---
 
@@ -238,6 +243,7 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 │   └── index.html         # Single-page UI
 ├── static/
 │   ├── style.css
+│   ├── mermaid.min.js     # Bundled Mermaid library for Test Matrix diagrams
 │   └── app.js             # Collection parser, pm shim, runner, reports
 ├── tests/
 │   ├── history_copy.test.mjs   # History copy test (Node, no packages)
@@ -256,7 +262,7 @@ The history test checks that raw, x-www-form-urlencoded, form-data and binary bo
 └── data/                  # Created on first write (gitignored)
     ├── collections.json
     ├── environments.json
-    ├── testdata.json       # Saved datasets + matrices
+    ├── testdata.json       # Saved datasets + flows
     ├── history.json        # Recent sent requests
     ├── reports.json        # Saved run reports
         ├── cookies.json         # Cookie jar per environment and Global

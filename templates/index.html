@@ -20,6 +20,14 @@
         document.documentElement.classList.add("testdata-standalone");
         document.title = "Test data – Mini Postman";
       }
+      if (params.get("flow") === "1") {
+        document.documentElement.classList.add("flow-standalone");
+        document.title = "Test Flow – Mini Postman";
+      }
+      if (params.get("testmatrix") === "1") {
+        document.documentElement.classList.add("testmatrix-standalone");
+        document.title = "Test Matrix – Mini Postman";
+      }
     })();
   </script>
 </head>
@@ -53,7 +61,8 @@
         <div id="moreMenu" class="more-menu" hidden>
           <button id="moreRunBtn" class="menu-item" type="button">Run collection</button>
           <button id="testDataBtn" class="menu-item" type="button">Test data</button>
-          <button id="testMatrixBtn" class="menu-item" type="button">Test matrix</button>
+          <button id="testFlowBtn" class="menu-item" type="button">Test Flow</button>
+          <button id="testMatrixBtn" class="menu-item" type="button">Test Matrix</button>
           <button id="historyBtn" class="menu-item" type="button">History</button>
           <button id="diffMoreBtn" class="menu-item" type="button">Check Diff</button>
           <button id="proxyBtn" class="menu-item" type="button">Proxy</button>
@@ -745,18 +754,21 @@
     </div>
   </div>
 
-  <!-- Test matrix -->
-  <div id="testMatrixModal" class="modal" hidden>
+  <!-- Test Flow (saved matrix of APIs and test data cases) -->
+  <div id="testFlowModal" class="modal" hidden>
     <div class="modal-card wider">
       <div class="modal-head">
-        <h3>Test matrix</h3>
-        <button class="icon-btn" data-close="testMatrixModal">✕</button>
+        <h3>Test Flow</h3>
+        <div class="ds-head-actions">
+          <button id="testFlowOpenTabBtn" class="btn small ghost" type="button" title="Open Test Flow in a new browser tab">Open in new tab</button>
+          <button class="icon-btn" data-close="testFlowModal" type="button" title="Close Test Flow" aria-label="Close Test Flow">✕</button>
+        </div>
       </div>
 
       <div class="dataset-layout">
         <aside class="dataset-side">
           <div class="dataset-side-head">
-            <span class="field-label">Matrices</span>
+            <span class="field-label">Flows</span>
             <button id="newMatrixBtn" class="btn small ghost">+ New</button>
           </div>
           <div id="matrixList" class="dataset-list"></div>
@@ -766,7 +778,7 @@
           <div class="modal-row">
             <label class="field">
               <span class="field-label">Name</span>
-              <input id="matrixName" type="text" placeholder="Checkout matrix" />
+              <input id="matrixName" type="text" placeholder="Checkout flow" />
             </label>
             <label class="field">
               <span class="field-label">Collection</span>
@@ -790,15 +802,43 @@
           </div>
 
           <div id="matrixGrid" class="matrix-grid">
-            <p class="empty">Pick a collection and test data to build the matrix.</p>
+            <p class="empty">Pick a collection and test data to build the flow.</p>
           </div>
         </div>
       </div>
 
       <div class="modal-foot">
-        <button id="deleteMatrixBtn" class="btn ghost danger" hidden>Delete matrix</button>
-        <button class="btn ghost" data-close="testMatrixModal">Close</button>
-        <button id="saveMatrixBtn" class="btn primary">Save matrix</button>
+        <button id="deleteMatrixBtn" class="btn ghost danger" hidden>Delete flow</button>
+        <button class="btn ghost" data-close="testFlowModal">Close</button>
+        <button id="saveMatrixBtn" class="btn primary">Save flow</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Test Matrix (Mermaid diagram) -->
+  <div id="testMatrixModal" class="modal" hidden>
+    <div class="modal-card wider matrix-diagram-card">
+      <div class="modal-head">
+        <h3>Test Matrix</h3>
+        <div class="ds-head-actions">
+          <button id="testMatrixLayoutBtn" class="btn small ghost" type="button" title="Show the rendered diagram at the bottom">Bottom</button>
+          <button id="testMatrixRenderBtn" class="btn small" type="button">Render</button>
+          <button id="testMatrixOpenTabBtn" class="btn small ghost" type="button" title="Open Test Matrix in a new browser tab">Open in new tab</button>
+          <button class="icon-btn" data-close="testMatrixModal" type="button" title="Close Test Matrix" aria-label="Close Test Matrix">✕</button>
+        </div>
+      </div>
+
+      <div id="testMatrixBody" class="matrix-diagram-body side">
+        <label class="field matrix-diagram-source">
+          <span class="field-label">Mermaid syntax</span>
+          <textarea id="testMatrixInput" class="code" spellcheck="false" autocomplete="off"></textarea>
+        </label>
+        <div class="matrix-diagram-preview-wrap">
+          <span class="field-label">Rendered</span>
+          <div id="testMatrixPreview" class="matrix-diagram-preview">
+            <p class="empty">Write Mermaid syntax and press Render.</p>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1065,6 +1105,7 @@
   <input id="importFile" type="file" accept=".json,.yaml,.yml,.sh,.txt,.curl,application/json,application/yaml,text/yaml,text/x-shellscript,text/plain" hidden />
   <div id="toast" class="toast" hidden></div>
 
+  <script src="{{ url_for('static', filename='mermaid.min.js') }}"></script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

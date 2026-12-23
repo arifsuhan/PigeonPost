@@ -6,6 +6,14 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
 const HISTORY_LIMIT = 50;
 const REPORT_LIMIT = 10;
+const MERMAID_DEFAULT_SOURCE = [
+  "flowchart LR",
+  "  A[Open collection] --> B[Send request]",
+  "  B --> C{Status 200?}",
+  "  C -- Yes --> D[Save example]",
+  "  C -- No --> E[Fix request]",
+].join("\n");
+const TEST_MATRIX_LAYOUT_KEY = "mp-testmatrix-layout";
 
 /* ------------------------------------------------------------------ */
 /* State                                                              */
@@ -41,6 +49,16 @@ const state = {
   testData: {
     tabOpen: false,
     view: "request", // "request" | "tab"
+  },
+  flow: {
+    tabOpen: false,
+    view: "request", // "request" | "tab"
+  },
+  testMatrix: {
+    tabOpen: false,
+    view: "request", // "request" | "tab"
+    layout: "side", // "side" | "bottom"
+    source: MERMAID_DEFAULT_SOURCE,
   },
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
@@ -311,9 +329,33 @@ function isTestDataStandalone() {
   return document.documentElement.classList.contains("testdata-standalone");
 }
 
+function isFlowStandalone() {
+  return document.documentElement.classList.contains("flow-standalone");
+}
+
+function isTestMatrixStandalone() {
+  return document.documentElement.classList.contains("testmatrix-standalone");
+}
+
 function testDataModalOpen() {
   const panel = $("#testDataModal");
   return !!(panel && !panel.hidden && state.testData.tabOpen && state.testData.view === "tab");
+}
+
+function flowModalOpen() {
+  const panel = $("#testFlowModal");
+  return !!(panel && !panel.hidden && state.flow.tabOpen && state.flow.view === "tab");
+}
+
+function testMatrixModalOpen() {
+  const panel = $("#testMatrixModal");
+  return !!(panel && !panel.hidden && state.testMatrix.tabOpen && state.testMatrix.view === "tab");
+}
+
+/* Tool tabs placed inside the workspace, below the open-tabs strip. */
+function isWorkspaceTabPanel(modal) {
+  if (!modal || !modal.closest(".request-pane")) return false;
+  return modal.id === "testDataModal" || modal.id === "testFlowModal" || modal.id === "testMatrixModal";
 }
 
 /* Close a modal from a user click. The run window stays open during a run. */
@@ -327,12 +369,20 @@ function closeModal(id) {
     closeTestDataTab();
     return;
   }
+  if (id === "testFlowModal") {
+    closeFlowTab();
+    return;
+  }
+  if (id === "testMatrixModal") {
+    closeTestMatrixTab();
+    return;
+  }
   hideModal(id);
 }
 
 /* True when any modal is open. Keyboard shortcuts stay off while it is. */
 function anyModalOpen() {
-  return $$(".modal").some((modal) => !modal.hidden && !(modal.id === "testDataModal" && modal.closest(".request-pane")));
+  return $$(".modal").some((modal) => !modal.hidden && !isWorkspaceTabPanel(modal));
 }
 
 async function api(path, options = {}) {
@@ -1156,7 +1206,7 @@ function renderTabs() {
   if (!strip) return;
   strip.innerHTML = "";
 
-  if (!state.tabs.length && !state.proxy.tabOpen && !state.testData.tabOpen) {
+  if (!state.tabs.length && !state.proxy.tabOpen && !state.testData.tabOpen && !state.flow.tabOpen && !state.testMatrix.tabOpen) {
     const empty = document.createElement("span");
     empty.className = "tabs-empty";
     empty.textContent = "No open requests";
@@ -1164,9 +1214,11 @@ function renderTabs() {
   }
 
   const testDataActive = state.testData.tabOpen && state.testData.view === "tab";
+  const flowActive = state.flow.tabOpen && state.flow.view === "tab";
+  const testMatrixActive = state.testMatrix.tabOpen && state.testMatrix.view === "tab";
   for (const tab of state.tabs) {
     const el = document.createElement("div");
-    el.className = "open-tab" + (tab.id === state.activeTabId && !testDataActive ? " active" : "");
+    el.className = "open-tab" + (tab.id === state.activeTabId && !testDataActive && !flowActive && !testMatrixActive ? " active" : "");
     el.title = `${tab.collectionName} / ${tab.item.name || "Request"}`;
 
     const label = document.createElement("button");
@@ -1246,6 +1298,60 @@ function renderTabs() {
     strip.appendChild(el);
   }
 
+  if (state.flow.tabOpen) {
+    const el = document.createElement("div");
+    const active = state.flow.view === "tab";
+    el.className = "open-tab flow-tab" + (active ? " active" : "");
+    el.title = "Test Flow";
+
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "open-tab-label";
+    label.textContent = "Test Flow";
+    label.addEventListener("click", () => setFlowView());
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "open-tab-close";
+    close.innerHTML = "&#10005;";
+    close.title = "Close Test Flow tab";
+    close.setAttribute("aria-label", "Close Test Flow tab");
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeFlowTab();
+    });
+
+    el.append(label, close);
+    strip.appendChild(el);
+  }
+
+  if (state.testMatrix.tabOpen) {
+    const el = document.createElement("div");
+    const active = state.testMatrix.view === "tab";
+    el.className = "open-tab testmatrix-tab" + (active ? " active" : "");
+    el.title = "Test Matrix";
+
+    const label = document.createElement("button");
+    label.type = "button";
+    label.className = "open-tab-label";
+    label.textContent = "Test Matrix";
+    label.addEventListener("click", () => setTestMatrixView());
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "open-tab-close";
+    close.innerHTML = "&#10005;";
+    close.title = "Close Test Matrix tab";
+    close.setAttribute("aria-label", "Close Test Matrix tab");
+    close.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeTestMatrixTab();
+    });
+
+    el.append(label, close);
+    strip.appendChild(el);
+  }
+
   const moreBtn = $("#tabMoreBtn");
   if (moreBtn) moreBtn.disabled = !state.tabs.length;
   const othersBtn = $("#closeOtherTabsBtn");
@@ -1287,6 +1393,14 @@ async function activateTab(id) {
   if (state.testData.tabOpen && state.testData.view === "tab") {
     state.testData.view = "request";
     applyTestDataViewLayout();
+  }
+  if (state.flow.tabOpen && state.flow.view === "tab") {
+    state.flow.view = "request";
+    applyFlowViewLayout();
+  }
+  if (state.testMatrix.tabOpen && state.testMatrix.view === "tab") {
+    state.testMatrix.view = "request";
+    applyTestMatrixViewLayout();
   }
   state.activeTabId = tab.id;
   state.selected = tab.item;
@@ -5386,7 +5500,7 @@ function updateRunnerMatrixNote() {
   }
   const cells = matrices.reduce((sum, matrix) => sum + Object.keys(matrix.cells || {}).length, 0);
   const names = matrices.map((matrix) => `"${matrix.name}"`).join(", ");
-  note.textContent = `Test matrix ${names} applies to this run (${cells} saved cell${cells === 1 ? "" : "s"}). ` +
+  note.textContent = `Test flow ${names} applies to this run (${cells} saved cell${cells === 1 ? "" : "s"}). ` +
     "A cell with a 3-digit number checks the status code; other text must be in the response body.";
   note.hidden = false;
 }
@@ -7316,6 +7430,14 @@ function setTestDataView() {
     state.proxy.view = "request";
     applyProxyViewLayout();
   }
+  if (state.flow.tabOpen && state.flow.view === "tab") {
+    state.flow.view = "request";
+    applyFlowViewLayout();
+  }
+  if (state.testMatrix.tabOpen && state.testMatrix.view === "tab") {
+    state.testMatrix.view = "request";
+    applyTestMatrixViewLayout();
+  }
   renderTestDataView();
 }
 
@@ -7335,9 +7457,13 @@ function closeTestDataTab() {
   renderTabs();
 }
 
+function clearStandaloneParams(url) {
+  for (const key of ["proxy", "testdata", "flow", "testmatrix"]) url.searchParams.delete(key);
+  return url;
+}
+
 function openTestDataWindow() {
-  const url = new URL(window.location.href);
-  url.searchParams.delete("proxy");
+  const url = clearStandaloneParams(new URL(window.location.href));
   url.searchParams.set("testdata", "1");
   const tab = window.open(url.toString(), "_blank");
   if (!tab) {
@@ -7360,6 +7486,14 @@ async function openTestData() {
   if (state.proxy.tabOpen && state.proxy.view === "proxy") {
     state.proxy.view = "request";
     applyProxyViewLayout();
+  }
+  if (state.flow.tabOpen && state.flow.view === "tab") {
+    state.flow.view = "request";
+    applyFlowViewLayout();
+  }
+  if (state.testMatrix.tabOpen && state.testMatrix.view === "tab") {
+    state.testMatrix.view = "request";
+    applyTestMatrixViewLayout();
   }
   renderTestDataView();
 }
@@ -7817,14 +7951,34 @@ async function deleteDataset() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Test matrix                                                        */
+/* Test Flow (saved matrix of APIs and test data cases)               */
 /* ------------------------------------------------------------------ */
+/* Hide the other tool tabs so only one fills the workspace. */
+function hideOtherToolViews(except) {
+  if (except !== "proxy" && state.proxy.tabOpen && state.proxy.view === "proxy") {
+    state.proxy.view = "request";
+    applyProxyViewLayout();
+  }
+  if (except !== "testdata" && state.testData.tabOpen && state.testData.view === "tab") {
+    state.testData.view = "request";
+    applyTestDataViewLayout();
+  }
+  if (except !== "flow" && state.flow.tabOpen && state.flow.view === "tab") {
+    state.flow.view = "request";
+    applyFlowViewLayout();
+  }
+  if (except !== "testmatrix" && state.testMatrix.tabOpen && state.testMatrix.view === "tab") {
+    state.testMatrix.view = "request";
+    applyTestMatrixViewLayout();
+  }
+}
+
 function renderMatrixList() {
   const list = $("#matrixList");
   if (!list) return;
   list.innerHTML = "";
   if (!state.matrices.length) {
-    list.innerHTML = '<p class="empty">No matrices yet.</p>';
+    list.innerHTML = '<p class="empty">No flows yet.</p>';
     return;
   }
   for (const matrix of state.matrices) {
@@ -7871,7 +8025,7 @@ function newMatrix() {
   state.matrixCollectionRaw = null;
   state.matrixDraft = {
     id: null,
-    name: "New matrix",
+    name: "New flow",
     collectionId: state.activeCollection?.id || state.collections[0]?.id || "",
     datasetId: state.datasets[0]?.id || "",
     cells: {},
@@ -7895,10 +8049,79 @@ function selectMatrix(id) {
   loadMatrixCollection(matrix.collectionId);
 }
 
-function openTestMatrix() {
+function applyFlowViewLayout() {
+  const panel = $("#testFlowModal");
+  if (!panel) return;
+  if (isFlowStandalone()) {
+    if (panel.parentElement !== document.body) document.body.appendChild(panel);
+    panel.hidden = false;
+    return;
+  }
+  const view = state.flow.tabOpen ? state.flow.view : "request";
+  const workspace = $(".workspace");
+  const requestPane = $(".request-pane");
+  const openTabs = $(".open-tabs");
+  if (workspace) workspace.classList.toggle("flow-tab-view", view === "tab");
+  panel.hidden = view !== "tab";
+  if (view === "tab" && requestPane && openTabs) {
+    if (panel.parentElement !== requestPane || panel.previousElementSibling !== openTabs) {
+      requestPane.insertBefore(panel, openTabs.nextSibling);
+    }
+  } else if (panel.parentElement !== document.body) {
+    document.body.appendChild(panel);
+  }
+}
+
+function renderFlowView() {
+  applyFlowViewLayout();
+  if (!isFlowStandalone()) renderTabs();
+}
+
+function setFlowView() {
+  if (!state.flow.tabOpen) return;
+  state.flow.view = "tab";
+  hideOtherToolViews("flow");
+  renderFlowView();
+}
+
+function closeFlowTab() {
+  state.flow.tabOpen = false;
+  state.flow.view = "request";
+  if (isFlowStandalone()) {
+    hideModal("testFlowModal");
+    window.close();
+    setTimeout(() => {
+      if (!window.closed) window.location.href = window.location.pathname;
+    }, 150);
+    return;
+  }
+  applyFlowViewLayout();
+  renderTabs();
+}
+
+function openFlowWindow() {
+  const url = clearStandaloneParams(new URL(window.location.href));
+  url.searchParams.set("flow", "1");
+  const tab = window.open(url.toString(), "_blank");
+  if (!tab) {
+    toast("The browser blocked the new tab. Allow pop-ups for this site.", true);
+    return;
+  }
+  if (!isFlowStandalone()) closeFlowTab();
+}
+
+async function openTestFlow() {
+  if (!state.datasets.length && !state.matrices.length) await loadTestData();
+  if (state.flow.tabOpen && state.matrixDraft) {
+    setFlowView();
+    return;
+  }
   if (state.matrices.length) selectMatrix(state.matrices[0].id);
   else newMatrix();
-  showModal("testMatrixModal");
+  state.flow.tabOpen = true;
+  state.flow.view = "tab";
+  hideOtherToolViews("flow");
+  renderFlowView();
 }
 
 function renderMatrixEditor() {
@@ -7927,7 +8150,7 @@ function renderMatrixTable() {
   const info = $("#matrixInfo");
   const draft = state.matrixDraft;
   if (!wrap) return;
-  if (!draft) { wrap.innerHTML = '<p class="empty">Create a matrix to get started.</p>'; return; }
+  if (!draft) { wrap.innerHTML = '<p class="empty">Create a flow to get started.</p>'; return; }
 
   const collection = state.matrixCollectionRaw;
   if (!collection) {
@@ -8036,8 +8259,8 @@ function collectMatrixDraft() {
 async function saveMatrix() {
   const draft = collectMatrixDraft();
   if (!draft) return;
-  if (!draft.collectionId) { toast("Choose a collection for the matrix", true); return; }
-  if (!draft.datasetId) { toast("Choose test data for the matrix", true); return; }
+  if (!draft.collectionId) { toast("Choose a collection for the flow", true); return; }
+  if (!draft.datasetId) { toast("Choose test data for the flow", true); return; }
   try {
     const saved = await api("/api/testdata/matrices", {
       method: "POST",
@@ -8052,7 +8275,7 @@ async function saveMatrix() {
     state.matrixDraft = { ...draft, id: saved.id };
     await loadTestData();
     selectMatrix(saved.id);
-    toast(`Saved matrix "${saved.name}"`);
+    toast(`Saved flow "${saved.name}"`);
   } catch (err) {
     toast(err.message, true);
   }
@@ -8061,16 +8284,177 @@ async function saveMatrix() {
 async function deleteMatrix() {
   const draft = state.matrixDraft;
   if (!draft?.id) return;
-  if (!window.confirm(`Delete matrix "${draft.name}"?`)) return;
+  if (!window.confirm(`Delete flow "${draft.name}"?`)) return;
   try {
     await api(`/api/testdata/matrices/${draft.id}`, { method: "DELETE" });
     await loadTestData();
     if (state.matrices.length) selectMatrix(state.matrices[0].id);
     else newMatrix();
-    toast(`Deleted matrix "${draft.name}"`);
+    toast(`Deleted flow "${draft.name}"`);
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Test Matrix (Mermaid diagram)                                      */
+/* ------------------------------------------------------------------ */
+let mermaidRenderSeq = 0;
+let mermaidRenderTimer = null;
+
+function applyMermaidLayout(layout, persist = true) {
+  const m = state.testMatrix;
+  m.layout = layout === "bottom" ? "bottom" : "side";
+  const body = $("#testMatrixBody");
+  if (body) {
+    body.classList.toggle("side", m.layout === "side");
+    body.classList.toggle("bottom", m.layout === "bottom");
+  }
+  const btn = $("#testMatrixLayoutBtn");
+  if (btn) {
+    const target = m.layout === "bottom" ? "Side" : "Bottom";
+    const title = `Show the rendered diagram at the ${target.toLowerCase()}`;
+    btn.textContent = target;
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+  }
+  if (persist) {
+    try { localStorage.setItem(TEST_MATRIX_LAYOUT_KEY, m.layout); } catch { /* storage unavailable */ }
+  }
+}
+
+function showMermaidMessage(text) {
+  const preview = $("#testMatrixPreview");
+  if (!preview) return;
+  preview.innerHTML = "";
+  const p = document.createElement("p");
+  p.className = "empty";
+  p.textContent = text;
+  preview.appendChild(p);
+}
+
+async function renderMermaidDiagram() {
+  const input = $("#testMatrixInput");
+  const preview = $("#testMatrixPreview");
+  if (!input || !preview) return;
+  const source = input.value.trim();
+  state.testMatrix.source = input.value;
+  const seq = ++mermaidRenderSeq;
+  if (!source) {
+    showMermaidMessage("Write Mermaid syntax and press Render.");
+    return;
+  }
+  if (!window.mermaid || typeof window.mermaid.render !== "function") {
+    showMermaidMessage("The Mermaid library did not load. Reload the page and try again.");
+    return;
+  }
+  try {
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: currentTheme() === "light" ? "default" : "dark",
+    });
+    const id = `mpMermaid${seq}`;
+    const result = await window.mermaid.render(id, source);
+    if (seq !== mermaidRenderSeq) return;
+    preview.innerHTML = result && result.svg ? result.svg : "";
+    if (result && typeof result.bindFunctions === "function") result.bindFunctions(preview);
+  } catch (err) {
+    if (seq !== mermaidRenderSeq) return;
+    showMermaidMessage(err?.message || "Mermaid could not render this syntax.");
+  }
+}
+
+function applyTestMatrixViewLayout() {
+  const panel = $("#testMatrixModal");
+  if (!panel) return;
+  if (isTestMatrixStandalone()) {
+    if (panel.parentElement !== document.body) document.body.appendChild(panel);
+    panel.hidden = false;
+    return;
+  }
+  const view = state.testMatrix.tabOpen ? state.testMatrix.view : "request";
+  const workspace = $(".workspace");
+  const requestPane = $(".request-pane");
+  const openTabs = $(".open-tabs");
+  if (workspace) workspace.classList.toggle("testmatrix-tab-view", view === "tab");
+  panel.hidden = view !== "tab";
+  if (view === "tab" && requestPane && openTabs) {
+    if (panel.parentElement !== requestPane || panel.previousElementSibling !== openTabs) {
+      requestPane.insertBefore(panel, openTabs.nextSibling);
+    }
+  } else if (panel.parentElement !== document.body) {
+    document.body.appendChild(panel);
+  }
+}
+
+function renderTestMatrixView() {
+  applyTestMatrixViewLayout();
+  if (!isTestMatrixStandalone()) renderTabs();
+}
+
+function setTestMatrixView() {
+  if (!state.testMatrix.tabOpen) return;
+  state.testMatrix.view = "tab";
+  hideOtherToolViews("testmatrix");
+  renderTestMatrixView();
+  if (state.testMatrix.source.trim()) renderMermaidDiagram();
+}
+
+function closeTestMatrixTab() {
+  state.testMatrix.tabOpen = false;
+  state.testMatrix.view = "request";
+  if (isTestMatrixStandalone()) {
+    hideModal("testMatrixModal");
+    window.close();
+    setTimeout(() => {
+      if (!window.closed) window.location.href = window.location.pathname;
+    }, 150);
+    return;
+  }
+  applyTestMatrixViewLayout();
+  renderTabs();
+}
+
+function openTestMatrixWindow() {
+  const url = clearStandaloneParams(new URL(window.location.href));
+  url.searchParams.set("testmatrix", "1");
+  const tab = window.open(url.toString(), "_blank");
+  if (!tab) {
+    toast("The browser blocked the new tab. Allow pop-ups for this site.", true);
+    return;
+  }
+  if (!isTestMatrixStandalone()) closeTestMatrixTab();
+}
+
+function openTestMatrix() {
+  state.testMatrix.tabOpen = true;
+  state.testMatrix.view = "tab";
+  hideOtherToolViews("testmatrix");
+  const input = $("#testMatrixInput");
+  if (input) input.value = state.testMatrix.source || MERMAID_DEFAULT_SOURCE;
+  state.testMatrix.source = input ? input.value : MERMAID_DEFAULT_SOURCE;
+  renderTestMatrixView();
+  renderMermaidDiagram();
+}
+
+function wireTestMatrixTool() {
+  let stored = null;
+  try { stored = localStorage.getItem(TEST_MATRIX_LAYOUT_KEY); } catch { /* storage unavailable */ }
+  applyMermaidLayout(stored === "bottom" ? "bottom" : "side", false);
+  const input = $("#testMatrixInput");
+  if (input) input.value = state.testMatrix.source;
+
+  $("#testMatrixLayoutBtn")?.addEventListener("click", () => {
+    applyMermaidLayout(state.testMatrix.layout === "side" ? "bottom" : "side");
+  });
+  $("#testMatrixRenderBtn")?.addEventListener("click", () => renderMermaidDiagram());
+  $("#testMatrixOpenTabBtn")?.addEventListener("click", openTestMatrixWindow);
+  input?.addEventListener("input", (event) => {
+    state.testMatrix.source = event.target.value;
+    clearTimeout(mermaidRenderTimer);
+    mermaidRenderTimer = setTimeout(() => { renderMermaidDiagram(); }, 300);
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -8817,6 +9201,7 @@ function setProxyView(view) {
   if (!p.tabOpen) return;
   p.view = view === "docked" ? "docked" : "proxy";
   p.open = true;
+  if (p.view === "proxy") hideOtherToolViews("proxy");
   applyProxyViewLayout();
   renderTabs();
   if (proxyModalOpen()) renderProxy();
@@ -8841,7 +9226,7 @@ function closeProxyTab() {
 }
 
 function openProxyWindow() {
-  const url = new URL(window.location.href);
+  const url = clearStandaloneParams(new URL(window.location.href));
   url.searchParams.set("proxy", "1");
   const tab = window.open(url.toString(), "_blank");
   if (!tab) {
@@ -8856,10 +9241,7 @@ async function openProxy() {
   state.proxy.tabOpen = true;
   state.proxy.open = true;
   state.proxy.view = "proxy";
-  if (state.testData.tabOpen && state.testData.view === "tab") {
-    state.testData.view = "request";
-    applyTestDataViewLayout();
-  }
+  hideOtherToolViews("proxy");
   state.proxy.pendingKey = "";
   state.proxy.pendingDraft = null;
   state.proxy.editorKey = "";
@@ -9529,6 +9911,7 @@ function wireTheme() {
     const next = currentTheme() === "light" ? "dark" : "light";
     applyTheme(next);
     try { localStorage.setItem("mp-theme", next); } catch { /* storage unavailable */ }
+    if (testMatrixModalOpen()) renderMermaidDiagram();
   });
 }
 
@@ -9694,12 +10077,20 @@ function wireSidebarResize() {
 function wireShortcuts() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && anyModalOpen()) {
-      const open = $$(".modal").filter((modal) => !modal.hidden && !(modal.id === "testDataModal" && modal.closest(".request-pane"))).pop();
+      const open = $$(".modal").filter((modal) => !modal.hidden && !isWorkspaceTabPanel(modal)).pop();
       if (open) closeModal(open.id);
       return;
     }
     if (event.key === "Escape" && testDataModalOpen()) {
       closeModal("testDataModal");
+      return;
+    }
+    if (event.key === "Escape" && flowModalOpen()) {
+      closeModal("testFlowModal");
+      return;
+    }
+    if (event.key === "Escape" && testMatrixModalOpen()) {
+      closeModal("testMatrixModal");
       return;
     }
     if (event.key === "Escape" && proxyModalOpen()) {
@@ -9751,6 +10142,7 @@ function init() {
   wireWorkspaceResize();
   wireShortcuts();
   wireProxy();
+  wireTestMatrixTool();
   setSaveStatus("");
   window.addEventListener("pagehide", flushPendingSave);
   window.addEventListener("beforeunload", flushPendingSave);
@@ -9850,6 +10242,8 @@ function init() {
   $("#shortcutsBtn").addEventListener("click", () => showModal("shortcutsModal"));
   $("#testDataBtn").addEventListener("click", openTestData);
   $("#testDataOpenTabBtn")?.addEventListener("click", openTestDataWindow);
+  $("#testFlowBtn").addEventListener("click", openTestFlow);
+  $("#testFlowOpenTabBtn")?.addEventListener("click", openFlowWindow);
   $("#testMatrixBtn").addEventListener("click", openTestMatrix);
   $("#historyBtn").addEventListener("click", openHistory);
   $("#diffMoreBtn").addEventListener("click", openDiffFromMore);
@@ -9945,7 +10339,7 @@ function init() {
   });
   $$(".modal").forEach((modal) => {
     modal.addEventListener("click", (event) => {
-      if (event.target === modal && modal.id !== "testDataModal") closeModal(modal.id);
+      if (event.target === modal && !isWorkspaceTabPanel(modal) && modal.id !== "proxyModal") closeModal(modal.id);
     });
   });
 
@@ -9954,6 +10348,19 @@ function init() {
       .then(() => loadTestData())
       .then(() => openTestData())
       .catch((err) => toast(err.message, true));
+    return;
+  }
+
+  if (isFlowStandalone()) {
+    loadCollections()
+      .then(() => loadTestData())
+      .then(() => openTestFlow())
+      .catch((err) => toast(err.message, true));
+    return;
+  }
+
+  if (isTestMatrixStandalone()) {
+    openTestMatrix();
     return;
   }
 

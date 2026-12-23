@@ -137,7 +137,7 @@ Scripts are JavaScript and run in the browser. They can use `async`/`await`.
 - **Run collection** (top bar or **More → Run collection**) opens a window with every request in the active collection, all ticked. Untick requests you do not want, or use **Select all** / **Clear all**.
 - The **Collection** and **Environment** lists beside **Dataset use** choose the scope of the run. They default to the collection and environment selected in the main window, but can be changed without leaving the run window. Collection variables, environment variables, scripts, auth and cookie scope all come from the picked scope. Cookies captured during the run save to the picked environment's jar, or to **Global** when no environment is picked. Picking another collection rebuilds the request list.
 - The **...** menu on a collection has **Run collection**; the **...** menu on a folder has **Run folder**, which opens the same window with only that folder's requests (including subfolders).
-- **Matrix checks:** when a saved test matrix links the run collection to a dataset used in the run, the window shows a note. For each dataset row, the runner checks the matching matrix cell and adds the result as a test. A cell with a 3-digit number (for example `200`) checks the status code. Any other text must appear in the response body. Empty cells do nothing. A failed check counts as a failed test, so it shows in the report and in **Retry failed**.
+- **Flow checks:** when a saved test flow links the run collection to a dataset used in the run, the window shows a note. For each dataset row, the runner checks the matching matrix cell and adds the result as a test. A cell with a 3-digit number (for example `200`) checks the status code. Any other text must appear in the response body. Empty cells do nothing. A failed check counts as a failed test, so it shows in the report and in **Retry failed**.
 - **Dataset use:** choose how the run uses saved datasets:
   - **No dataset** (default) — each request runs once per repeat.
   - **Same dataset for all** — pick one dataset in the **Dataset** list. Each ticked request runs once per dataset row.
@@ -177,19 +177,23 @@ Open **More → Test data**. A **Test data** tab opens in the open-tabs strip ab
 
 **Fill from a request:** pick a **Collection** and then a **Request**. The fields become the request body param labels (JSON keys, or form keys). Tick **Include headers** to add one field per header, labelled `headers_{key}`. You can remove any field with ✕ and add more with **+ Field**.
 
-## 8. Test Matrix
+## 8. Test Flow
 
-Open **More → Test matrix**. A matrix links one collection to one dataset:
+Open **More → Test Flow**. A **Test Flow** tab opens in the open-tabs strip above the request editor. Click a request tab to go back to a request; the Test Flow tab stays open. Press **Open in new tab** to open Test Flow full screen in a new browser tab. Click **✕** in the Test Flow header, the tab **✕**, or press **Esc** to close the tab. A flow links one collection to one dataset:
 
 - Each request in the collection becomes a row.
 - Each dataset row becomes a case column.
 - Each cell is free text: expected status, a note, or a value to check.
-- **Run collection** uses the saved matrix: a cell with a 3-digit number checks the status code, and other text must appear in the response body. See **Collection Runner and Reports**.
+- **Run collection** uses the saved flow: a cell with a 3-digit number checks the status code, and other text must appear in the response body. See **Collection Runner and Reports**.
 - **Build table** rebuilds the grid from the selected collection and dataset.
-- **Save matrix** stores the matrix in `data/testdata.json`.
-- Deleting a dataset also deletes the matrices that use it.
+- **Save flow** stores the flow in `data/testdata.json`.
+- Deleting a dataset also deletes the flows that use it.
 
-## 9. Request History
+## 9. Test Matrix
+
+Open **More → Test Matrix**. A **Test Matrix** tab opens in the open-tabs strip above the request editor. Write Mermaid syntax in the editor and press **Render** (the diagram also updates as you type). Bad syntax shows an error message above the empty preview. Press **Bottom** / **Side** to switch the rendered diagram between below the editor and beside the editor. Press **Open in new tab** to open Test Matrix full screen in a new browser tab. Click **✕** in the Test Matrix header, the tab **✕**, or press **Esc** to close the tab. The layout choice is stored in `localStorage` (`mp-testmatrix-layout`). The Mermaid library is bundled in `static/mermaid.min.js`.
+
+## 10. Request History
 
 Open **More → History**.
 
@@ -200,7 +204,7 @@ Open **More → History**.
 - If the collection or request is gone, the row makes a copy in the active collection. It copies the method, URL, headers, body type, body fields and request options. Raw, x-www-form-urlencoded, form-data and binary files keep their body mode. The URL has the variables resolved.
 - **Clear history** removes all entries.
 
-## 10. Interface and Storage
+## 11. Interface and Storage
 
 - **Keyboard shortcuts:** **Ctrl+Enter** sends the open request, **Ctrl+S** saves it, **Ctrl+K** focuses the URL, **Ctrl+B** shows or hides the sidebar, and **Alt+]** / **Alt+[** switch open tabs. **Esc** closes the open window (it does not close a running collection run). On macOS, use Cmd instead of Ctrl. **More → Keyboard shortcuts** lists them. Shortcuts are off while a window is open, except Esc. The browser save dialog does not open.
 - **Save status:** a small label beside **Save** shows **Unsaved**, **Saving…**, **Saved** or **Save failed**.
@@ -222,7 +226,7 @@ Open **More → History**.
 
 The `data/` folder is created on the first write and is ignored by git. Each file is saved with a temp-file write and a rename, and the last good copy stays as `<name>.json.bak`. If a file is broken, the app reads the backup copy.
 
-## 11. Proxy
+## 12. Proxy
 
 Open **More → Proxy** to capture API calls through a local proxy, edit calls at breakpoints, send calls to a mock endpoint, and save captured calls into a new collection. A **Proxy** tab opens in the open-tabs strip above the request editor and shows the Proxy panel in the workspace. Click a request tab to go back to a request; the Proxy tab stays open. Press **Show beside request** to keep the request and response panes visible with the Proxy panel docked on the right side of the same window. Press **Show as tab** to return the Proxy panel to its own tab. Press **Open in new tab** to open the Proxy panel full screen in a new browser tab; the Proxy tab in the current window closes after the new tab opens. Click **✕** in the Proxy header, the tab **✕**, or press **Esc** to close the Proxy tab. The proxy keeps running after the tab closes.
 
@@ -246,6 +250,7 @@ Open **More → Proxy** to capture API calls through a local proxy, edit calls a
 | Run | **Send** for one request, **Run collection** for several |
 | Report | Check the report window, then **Export JSON**, **Export HTML** or **Export CSV** |
 | History | Open **More → History** to reopen a request you sent before |
-| Reuse | Build a dataset in **Test data**, link it in **Test matrix** |
+| Reuse | Build a dataset in **Test data**, link it in **Test Flow** |
+| Diagram | Open **More → Test Matrix**, write Mermaid syntax and press **Render** |
 | Share | **More → Export…** → export collections and environments |
 | Proxy | **More → Proxy** → set IP and port → **Start**; download and trust the CA for HTTPS; capture, edit at breakpoints or redirect to a mock; stop and save selected calls |
