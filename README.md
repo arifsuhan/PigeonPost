@@ -1,6 +1,6 @@
 # Setup & Run Guide
 
-How to set up and run **Mini Postman** — the Flask + HTML/CSS/JS API testing app in this repo.
+How to set up and run **PigeonPost** — the Flask + HTML/CSS/JS API testing app in this repo.
 
 ---
 
