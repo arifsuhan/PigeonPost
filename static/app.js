@@ -46,6 +46,20 @@ function defaultSettings() {
       localProvider: "ollama",
       localMode: "connect",
     },
+    animation: {
+      stepDelay: 900,
+      replayDelay: 450,
+      repeatDelay: 1400,
+      playMode: "loop",
+      flowSpeed: 0.6,
+      boxSpeed: 1.6,
+      line: true,
+      box: true,
+      text: true,
+      activeColor: "#f59e0b",
+      doneColor: "#3fb950",
+      boxColor: "#38bdf8",
+    },
     llm: {
       ollama: { baseUrl: "http://127.0.0.1:11434", cliCommand: "ollama serve", model: "", connected: false, models: [] },
       llamacpp: { baseUrl: "http://127.0.0.1:8080", cliCommand: "llama-server -m /models/model.gguf", model: "", connected: false, models: [] },
@@ -78,6 +92,25 @@ function loadStoredSettings() {
     if (["claude", "gemini"].includes(ui.cloudProvider)) base.llmUi.cloudProvider = ui.cloudProvider;
     if (["ollama", "llamacpp"].includes(ui.localProvider)) base.llmUi.localProvider = ui.localProvider;
     if (["connect", "server"].includes(ui.localMode)) base.llmUi.localMode = ui.localMode;
+    const anim = stored.animation || {};
+    const animRange = (value, min, max, fallback, round) => {
+      const num = Number(value);
+      if (!Number.isFinite(num)) return fallback;
+      const clamped = Math.min(max, Math.max(min, num));
+      return round ? Math.round(clamped) : clamped;
+    };
+    base.animation.stepDelay = animRange(anim.stepDelay, 100, 10000, base.animation.stepDelay, true);
+    base.animation.replayDelay = animRange(anim.replayDelay, 50, 5000, base.animation.replayDelay, true);
+    base.animation.repeatDelay = animRange(anim.repeatDelay, 0, 10000, base.animation.repeatDelay, true);
+    if (["once", "loop"].includes(anim.playMode)) base.animation.playMode = anim.playMode;
+    base.animation.flowSpeed = animRange(anim.flowSpeed, 0.1, 5, base.animation.flowSpeed, false);
+    base.animation.boxSpeed = animRange(anim.boxSpeed, 0.3, 8, base.animation.boxSpeed, false);
+    for (const key of ["line", "box", "text"]) {
+      if (typeof anim[key] === "boolean") base.animation[key] = anim[key];
+    }
+    for (const key of ["activeColor", "doneColor", "boxColor"]) {
+      if (typeof anim[key] === "string" && /^#[0-9a-f]{6}$/i.test(anim[key])) base.animation[key] = anim[key];
+    }
     for (const provider of Object.keys(base.llm)) {
       const saved = stored.llm?.[provider];
       if (!saved || typeof saved !== "object") continue;
@@ -154,8 +187,10 @@ const state = {
     source: MERMAID_DEFAULT_SOURCE,
     renderedSource: "",
     savedId: null,
-    tableMode: "matrix", // "matrix" | "e2e" | "decision"
+    tableMode: "matrix", // "matrix" | "decision"
+    tables: [],
     zoom: 1,
+    animate: false,
   },
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
@@ -8779,99 +8814,6 @@ function collectMermaidSequenceFlows(items, entries, conditions, out, limit) {
   if (entries.length) out.push({ entries, conditions });
 }
 
-function buildMermaidSequenceFlowTrace(lines, participants) {
-  const tree = parseMermaidSequenceFlowTree(lines);
-  const flows = [];
-  collectMermaidSequenceFlows(tree, [], [], flows, 500);
-  if (!flows.length) return [];
-  const labelOf = (id) => {
-    const participant = participants.get(id);
-    return participant && participant.label ? participant.label : id;
-  };
-  const rows = flows.map((flow, index) => {
-    let text = flow.entries.length ? labelOf(flow.entries[0].from) : "";
-    let current = flow.entries.length ? flow.entries[0].from : null;
-    for (const entry of flow.entries) {
-      if (entry.from !== current) {
-        text += ` ; ${labelOf(entry.from)}`;
-        current = entry.from;
-      }
-      text += entry.text
-        ? ` -- ${entry.text} --> ${labelOf(entry.to)}`
-        : ` → ${labelOf(entry.to)}`;
-      current = entry.to;
-    }
-    if (flow.conditions.length) text = `[${flow.conditions.join(" / ")}] ${text}`;
-    return [String(index + 1), text, String(flow.entries.length)];
-  });
-  return [{ title: "E2E Trace", columns: ["#", "Flow", "Steps"], rows }];
-}
-
-function buildMermaidFlowTrace(lines) {
-  const { nodes, edges } = parseMermaidFlowData(lines);
-  if (!nodes.size) return [];
-  const labelOf = (id) => {
-    const node = nodes.get(id);
-    return node && node.label ? node.label : id;
-  };
-  const outgoing = new Map();
-  const incoming = new Map();
-  for (const id of nodes.keys()) {
-    outgoing.set(id, []);
-    incoming.set(id, []);
-  }
-  for (const [from, to, label] of edges) {
-    if (!outgoing.has(from) || !outgoing.has(to)) continue;
-    outgoing.get(from).push({ to, label });
-    incoming.get(to).push(from);
-  }
-  const roots = [...nodes.keys()].filter((id) => incoming.get(id).length === 0);
-  const starts = roots.length ? roots : [...nodes.keys()];
-  const paths = [];
-  const limit = 500;
-  const walk = (id, visited, path) => {
-    if (paths.length >= limit) return;
-    const forward = (outgoing.get(id) || []).filter((edge) => !visited.has(edge.to));
-    if (!forward.length) {
-      paths.push([...path]);
-      return;
-    }
-    for (const edge of forward) {
-      visited.add(edge.to);
-      path.push({ id: edge.to, edgeLabel: edge.label });
-      walk(edge.to, visited, path);
-      path.pop();
-      visited.delete(edge.to);
-    }
-  };
-  for (const start of starts) {
-    if (paths.length >= limit) break;
-    walk(start, new Set([start]), [{ id: start, edgeLabel: "" }]);
-  }
-  if (!paths.length) return [];
-  const rows = paths.map((path, index) => {
-    let flow = labelOf(path[0].id);
-    for (let i = 1; i < path.length; i += 1) {
-      const step = path[i];
-      flow += step.edgeLabel
-        ? ` -- ${step.edgeLabel} --> ${labelOf(step.id)}`
-        : ` → ${labelOf(step.id)}`;
-    }
-    return [String(index + 1), flow, String(Math.max(0, path.length - 1))];
-  });
-  return [{ title: "E2E Trace", columns: ["#", "Flow", "Steps"], rows }];
-}
-
-function buildMermaidE2ETrace(source) {
-  const lines = mermaidSourceLines(source);
-  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
-  const type = first.toLowerCase();
-  if (/^(flowchart|graph)\b/.test(type)) return buildMermaidFlowTrace(lines);
-  if (!/^sequencediagram\b/.test(type)) return [];
-  const { participants } = parseMermaidSequenceEntries(lines);
-  return buildMermaidSequenceFlowTrace(lines, participants);
-}
-
 function parseMermaidClass(lines) {
   const classes = new Map();
   const relations = [];
@@ -9116,6 +9058,15 @@ function renderMermaidTables(tables, show, emptyText) {
   const wrap = $("#testMatrixTableWrap");
   const host = $("#testMatrixTable");
   if (!wrap || !host) return;
+  state.testMatrix.tables = tables;
+  const exportBtn = $("#testMatrixExportCsvBtn");
+  if (exportBtn) exportBtn.disabled = !tables.length;
+  const messagesBtn = $("#testMatrixExportMessagesCsvBtn");
+  const hasMessages = state.testMatrix.tableMode === "matrix" && tables.some((table) => table.title === "Messages");
+  if (messagesBtn) {
+    messagesBtn.hidden = !hasMessages;
+    messagesBtn.disabled = !hasMessages;
+  }
   host.innerHTML = "";
   if (!tables.length) {
     const p = document.createElement("p");
@@ -9174,13 +9125,57 @@ function renderMermaidTables(tables, show, emptyText) {
   if (show !== false) wrap.hidden = false;
 }
 
+function exportMermaidTableCsv(onlyMessages) {
+  const allTables = state.testMatrix.tables || [];
+  const tables = onlyMessages ? allTables.filter((table) => table.title === "Messages") : allTables;
+  if (!tables.length) {
+    toast(onlyMessages ? "No Messages section to export" : "No table to export", true);
+    return;
+  }
+  const lines = [];
+  tables.forEach((table, tableIndex) => {
+    if (tableIndex) lines.push("");
+    if (tables.length > 1) lines.push(csvCell(table.title || "Table"));
+    lines.push(table.columns.map(csvCell).join(","));
+    for (const row of table.rows) {
+      lines.push(table.columns.map((_, colIndex) => csvCell(row[colIndex] ?? "")).join(","));
+    }
+  });
+  const fallback = onlyMessages
+    ? "messages"
+    : state.testMatrix.tableMode === "decision" ? "decision-table" : "pair-wise";
+  const name = ($("#testMatrixName")?.value || "").trim() || fallback;
+  const base = name.replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, "-") || fallback;
+  const filename = onlyMessages
+    ? (base === "messages" ? "messages.csv" : `${base}-messages.csv`)
+    : `${base}.csv`;
+  download(filename, `\ufeff${lines.join("\r\n")}`, "text/csv;charset=utf-8");
+  toast(`Exported ${filename}`);
+}
+
+function hideMermaidTable() {
+  const wrap = $("#testMatrixTableWrap");
+  if (wrap) wrap.hidden = true;
+  state.testMatrix.tableMode = "";
+  $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", "false");
+  $("#testMatrixDecisionBtn")?.setAttribute("aria-pressed", "false");
+}
+
+function toggleMermaidTable(mode, render) {
+  const wrap = $("#testMatrixTableWrap");
+  if (wrap && !wrap.hidden && state.testMatrix.tableMode === mode) {
+    hideMermaidTable();
+    return;
+  }
+  render(true);
+}
+
 function setMermaidTableMode(mode) {
   state.testMatrix.tableMode = mode;
-  const labels = { matrix: "Pair Wise", e2e: "E2E Trace", decision: "Decision Table" };
+  const labels = { matrix: "Pair Wise", decision: "Decision Table" };
   const tableLabel = $("#testMatrixTableLabel");
   if (tableLabel) tableLabel.textContent = labels[mode] || "Pair Wise";
   $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", String(mode === "matrix"));
-  $("#testMatrixE2EBtn")?.setAttribute("aria-pressed", String(mode === "e2e"));
   $("#testMatrixDecisionBtn")?.setAttribute("aria-pressed", String(mode === "decision"));
 }
 
@@ -9189,17 +9184,6 @@ function renderMermaidMatrix(show) {
   if (!input) return;
   setMermaidTableMode("matrix");
   renderMermaidTables(buildMermaidMatrix(input.value), show, "No rows to show. Write Mermaid syntax and press Pair Wise.");
-}
-
-function renderMermaidE2ETrace(show) {
-  const input = $("#testMatrixInput");
-  if (!input) return;
-  setMermaidTableMode("e2e");
-  renderMermaidTables(
-    buildMermaidE2ETrace(input.value),
-    show,
-    "No trace found. Use a sequenceDiagram with messages, or a flowchart with connected nodes.",
-  );
 }
 
 function renderMermaidDecisionTable(show) {
@@ -9221,6 +9205,10 @@ function syncMermaidPaneVisibility() {
   body.classList.toggle("hide-source", sourceWrap.hidden);
   body.classList.toggle("hide-preview", previewWrap.hidden);
   body.hidden = sourceWrap.hidden && previewWrap.hidden;
+  if (sourceWrap.hidden || previewWrap.hidden) {
+    body.style.gridTemplateColumns = "";
+    body.style.gridTemplateRows = "";
+  }
   const diagramBtn = $("#testMatrixDiagramBtn");
   if (diagramBtn) {
     diagramBtn.setAttribute("aria-pressed", String(!sourceWrap.hidden));
@@ -9240,6 +9228,8 @@ function applyMermaidLayout(layout, persist = true) {
   if (body) {
     body.classList.toggle("side", m.layout === "side");
     body.classList.toggle("bottom", m.layout === "bottom");
+    body.style.gridTemplateColumns = "";
+    body.style.gridTemplateRows = "";
   }
   const btn = $("#testMatrixLayoutBtn");
   if (btn) {
@@ -9293,6 +9283,178 @@ function mermaidZoomValue() {
   const value = Number(state.testMatrix.zoom);
   if (!Number.isFinite(value)) return 1;
   return Math.min(MERMAID_ZOOM_MAX, Math.max(MERMAID_ZOOM_MIN, Math.round(value * 100) / 100));
+}
+
+let mermaidAnimateTimer = null;
+
+function mermaidAnimationConfig() {
+  return state.settings?.animation || defaultSettings().animation;
+}
+
+function applyMermaidAnimateSettings() {
+  const cfg = mermaidAnimationConfig();
+  const preview = $("#testMatrixPreview");
+  if (!preview) return;
+  preview.style.setProperty("--mp-anim-active", cfg.activeColor);
+  preview.style.setProperty("--mp-anim-done", cfg.doneColor);
+  preview.style.setProperty("--mp-anim-box", cfg.boxColor);
+  preview.style.setProperty("--mp-anim-flow-speed", `${cfg.flowSpeed}s`);
+  preview.style.setProperty("--mp-anim-box-speed", `${cfg.boxSpeed}s`);
+  preview.classList.toggle("anim-no-line", !cfg.line);
+  preview.classList.toggle("anim-no-box", !cfg.box);
+  preview.classList.toggle("anim-no-text", !cfg.text);
+}
+
+function onMermaidAnimationSettingsChanged() {
+  applyMermaidAnimateSettings();
+  if (state.testMatrix.animate) startMermaidAnimation();
+}
+
+function clearMermaidAnimationClasses() {
+  const preview = $("#testMatrixPreview");
+  if (!preview) return;
+  preview.querySelectorAll(".matrix-step-active, .matrix-step-done").forEach((el) => {
+    el.classList.remove("matrix-step-active", "matrix-step-done");
+  });
+}
+
+function stopMermaidAnimation() {
+  clearTimeout(mermaidAnimateTimer);
+  mermaidAnimateTimer = null;
+  clearMermaidAnimationClasses();
+}
+
+function buildMermaidAnimationPlan(source) {
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  const type = first.toLowerCase();
+  if (/^sequencediagram\b/.test(type)) {
+    const tree = parseMermaidSequenceFlowTree(lines);
+    let counter = 0;
+    const numberItems = (items) => {
+      for (const item of items) {
+        if (item.branches) {
+          for (const branch of item.branches) numberItems(branch.items);
+        } else {
+          item.__step = counter;
+          counter += 1;
+        }
+      }
+    };
+    numberItems(tree);
+    const flows = [];
+    collectMermaidSequenceFlows(tree, [], [], flows, 500);
+    if (!flows.length) return null;
+    if (flows.length === 1) return flows[0].entries.map((entry) => entry.__step);
+    let prefixLen = flows[0].entries.length;
+    for (let i = 1; i < flows.length; i += 1) {
+      let j = 0;
+      while (j < prefixLen && j < flows[i].entries.length && flows[i].entries[j] === flows[0].entries[j]) j += 1;
+      prefixLen = j;
+    }
+    const prefix = flows[0].entries.slice(0, prefixLen).map((entry) => entry.__step);
+    const plan = [...prefix.map((step) => ({ index: step, replay: false }))];
+    for (const flow of flows) {
+      const rest = flow.entries.slice(prefixLen).map((entry) => entry.__step);
+      if (!rest.length) continue;
+      if (prefix.length) plan.push({ index: prefix[prefix.length - 1], replay: true });
+      for (const step of rest) plan.push({ index: step, replay: false });
+    }
+    return plan;
+  }
+  if (/^(flowchart|graph)\b/.test(type)) {
+    const { edges } = parseMermaidFlowData(lines);
+    return edges.map((_, index) => ({ index, replay: false }));
+  }
+  return null;
+}
+
+function mermaidStepElementGroups(svg, source) {
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  if (/^sequencediagram\b/i.test(first)) {
+    const marks = [...svg.querySelectorAll(".messageLine0, .messageLine1")];
+    const texts = [...svg.querySelectorAll(".messageText")];
+    return marks.map((mark, index) => (texts[index] ? [mark, texts[index]] : [mark]));
+  }
+  const edges = [...svg.querySelectorAll(".edgePath, .relationshipLine, .transition")];
+  if (edges.length) {
+    return edges.map((group) => {
+      const inner = [...group.querySelectorAll("path")];
+      return inner.length ? inner : [group];
+    });
+  }
+  return [...svg.querySelectorAll("path")].map((path) => [path]);
+}
+
+function startMermaidAnimation() {
+  stopMermaidAnimation();
+  const preview = $("#testMatrixPreview");
+  const svg = preview?.querySelector("svg");
+  if (!preview || !svg) return;
+  const source = $("#testMatrixInput")?.value || state.testMatrix.source || "";
+  const groups = mermaidStepElementGroups(svg, source);
+  if (!groups.length) return;
+  const parsed = buildMermaidAnimationPlan(source);
+  const timeline = parsed || groups.map((_, index) => ({ index, replay: false }));
+  const steps = timeline.filter((step) => step && step.index >= 0 && step.index < groups.length);
+  if (!steps.length) return;
+  const cfg = mermaidAnimationConfig();
+  let pos = 0;
+  let currentEls = [];
+  let previousReplay = false;
+  const tick = () => {
+    if (!state.testMatrix.animate) return;
+    for (const el of currentEls) {
+      el.classList.remove("matrix-step-active");
+      if (!previousReplay) el.classList.add("matrix-step-done");
+    }
+    if (pos >= steps.length) {
+      if (cfg.playMode === "once") {
+        state.testMatrix.animate = false;
+        const animateBtn = $("#testMatrixAnimateBtn");
+        if (animateBtn) {
+          animateBtn.setAttribute("aria-pressed", "false");
+          animateBtn.title = "Animate the diagram flow";
+        }
+        mermaidAnimateTimer = null;
+        return;
+      }
+      mermaidAnimateTimer = setTimeout(() => {
+        if (!state.testMatrix.animate) return;
+        clearMermaidAnimationClasses();
+        pos = 0;
+        currentEls = [];
+        previousReplay = false;
+        tick();
+      }, cfg.repeatDelay);
+      return;
+    }
+    const step = steps[pos];
+    pos += 1;
+    previousReplay = Boolean(step.replay);
+    currentEls = groups[step.index];
+    for (const el of currentEls) {
+      el.classList.remove("matrix-step-done");
+      el.classList.add("matrix-step-active");
+    }
+    mermaidAnimateTimer = setTimeout(tick, step.replay ? cfg.replayDelay : cfg.stepDelay);
+  };
+  tick();
+}
+
+function applyMermaidAnimate() {
+  const on = Boolean(state.testMatrix.animate);
+  const preview = $("#testMatrixPreview");
+  if (preview) preview.classList.toggle("mermaid-animate", on);
+  applyMermaidAnimateSettings();
+  const btn = $("#testMatrixAnimateBtn");
+  if (btn) {
+    btn.setAttribute("aria-pressed", String(on));
+    btn.title = on ? "Stop the diagram animation" : "Animate the diagram flow";
+  }
+  if (on) startMermaidAnimation();
+  else stopMermaidAnimation();
 }
 
 function applyMermaidZoom() {
@@ -9362,6 +9524,7 @@ async function renderMermaidDiagram() {
     hideMermaidError();
     if (result && typeof result.bindFunctions === "function") result.bindFunctions(preview);
     applyMermaidZoom();
+    applyMermaidAnimate();
   } catch (err) {
     if (seq !== mermaidRenderSeq) return;
     showMermaidMessage("Diagram not rendered. Fix the syntax and try again.");
@@ -9497,8 +9660,7 @@ function syncTestMatrixTools() {
 function refreshTestMatrixTable() {
   const tableWrap = $("#testMatrixTableWrap");
   if (!tableWrap || tableWrap.hidden) return;
-  if (state.testMatrix.tableMode === "e2e") renderMermaidE2ETrace(false);
-  else if (state.testMatrix.tableMode === "decision") renderMermaidDecisionTable(false);
+  if (state.testMatrix.tableMode === "decision") renderMermaidDecisionTable(false);
   else renderMermaidMatrix(false);
 }
 
@@ -9577,6 +9739,80 @@ function openTestMatrix() {
   renderMermaidDiagram();
 }
 
+function wireMermaidResize() {
+  const body = $("#testMatrixBody");
+  const splitter = $("#testMatrixSplitter");
+  const sourceWrap = $("#testMatrixSourceWrap");
+  if (body && splitter && sourceWrap) {
+    let dragging = false;
+    let horizontal = false;
+    let startPos = 0;
+    let startSize = 0;
+    splitter.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      event.preventDefault();
+      dragging = true;
+      horizontal = body.classList.contains("bottom");
+      startPos = horizontal ? event.clientY : event.clientX;
+      const rect = sourceWrap.getBoundingClientRect();
+      startSize = horizontal ? rect.height : rect.width;
+      splitter.classList.add("dragging");
+      splitter.setPointerCapture?.(event.pointerId);
+    });
+    splitter.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      const rect = body.getBoundingClientRect();
+      const total = horizontal ? rect.height : rect.width;
+      const pos = horizontal ? event.clientY : event.clientX;
+      const min = 140;
+      const max = Math.max(min, total - min - 10);
+      const next = Math.min(max, Math.max(min, startSize + (pos - startPos)));
+      if (horizontal) body.style.gridTemplateRows = `${Math.round(next)}px 10px minmax(0, 1fr)`;
+      else body.style.gridTemplateColumns = `${Math.round(next)}px 10px minmax(0, 1fr)`;
+    });
+    const end = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      splitter.classList.remove("dragging");
+      splitter.releasePointerCapture?.(event.pointerId);
+    };
+    splitter.addEventListener("pointerup", end);
+    splitter.addEventListener("pointercancel", end);
+  }
+  const tableWrap = $("#testMatrixTableWrap");
+  const tableResizer = $("#testMatrixTableResizer");
+  if (tableWrap && tableResizer) {
+    let dragging = false;
+    let startY = 0;
+    let startHeight = 0;
+    tableResizer.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      event.preventDefault();
+      dragging = true;
+      startY = event.clientY;
+      startHeight = tableWrap.getBoundingClientRect().height;
+      tableResizer.classList.add("dragging");
+      tableResizer.setPointerCapture?.(event.pointerId);
+    });
+    tableResizer.addEventListener("pointermove", (event) => {
+      if (!dragging) return;
+      const max = Math.max(140, Math.round(window.innerHeight * 0.8));
+      const next = Math.min(max, Math.max(120, startHeight - (event.clientY - startY)));
+      tableWrap.style.maxHeight = "none";
+      tableWrap.style.flex = "0 0 auto";
+      tableWrap.style.height = `${Math.round(next)}px`;
+    });
+    const end = (event) => {
+      if (!dragging) return;
+      dragging = false;
+      tableResizer.classList.remove("dragging");
+      tableResizer.releasePointerCapture?.(event.pointerId);
+    };
+    tableResizer.addEventListener("pointerup", end);
+    tableResizer.addEventListener("pointercancel", end);
+  }
+}
+
 function wireTestMatrixTool() {
   let stored = null;
   try { stored = localStorage.getItem(TEST_MATRIX_LAYOUT_KEY); } catch { /* storage unavailable */ }
@@ -9586,6 +9822,8 @@ function wireTestMatrixTool() {
 
   syncMermaidPaneVisibility();
   syncTestMatrixTools();
+  applyMermaidAnimate();
+  wireMermaidResize();
   $("#testMatrixLayoutBtn")?.addEventListener("click", () => {
     applyMermaidLayout(state.testMatrix.layout === "side" ? "bottom" : "side");
   });
@@ -9595,9 +9833,22 @@ function wireTestMatrixTool() {
     sourceWrap.hidden = !sourceWrap.hidden;
     syncMermaidPaneVisibility();
   });
-  $("#testMatrixMatrixBtn")?.addEventListener("click", () => renderMermaidMatrix(true));
-  $("#testMatrixE2EBtn")?.addEventListener("click", () => renderMermaidE2ETrace(true));
-  $("#testMatrixDecisionBtn")?.addEventListener("click", () => renderMermaidDecisionTable(true));
+  $("#testMatrixMatrixBtn")?.addEventListener("click", () => toggleMermaidTable("matrix", renderMermaidMatrix));
+  $("#testMatrixDecisionBtn")?.addEventListener("click", () => toggleMermaidTable("decision", renderMermaidDecisionTable));
+  $("#testMatrixExportCsvBtn")?.addEventListener("click", () => exportMermaidTableCsv(false));
+  $("#testMatrixExportMessagesCsvBtn")?.addEventListener("click", () => exportMermaidTableCsv(true));
+  $("#testMatrixAnimateBtn")?.addEventListener("click", () => {
+    state.testMatrix.animate = !state.testMatrix.animate;
+    applyMermaidAnimate();
+  });
+  $("#testMatrixSettingsBtn")?.addEventListener("click", () => {
+    openSettings();
+    setTimeout(() => {
+      const section = $("#settingsAnimationSection");
+      if (section) section.scrollIntoView({ block: "start", behavior: "smooth" });
+    }, 0);
+    setTimeout(() => $("#settingAnimStepDelay")?.focus(), 50);
+  });
   $("#testMatrixSaveBtn")?.addEventListener("click", saveTestMatrix);
   $("#testMatrixListBtn")?.addEventListener("click", () => {
     const list = $("#testMatrixSavedList");
@@ -10800,6 +11051,25 @@ function renderSettingsModal() {
   if (viewSelect) viewSelect.value = defaults.responseView;
   const sideSelect = $("#settingResponseSide");
   if (sideSelect) sideSelect.value = defaults.responseSide;
+  const anim = state.settings.animation;
+  const setAnimValue = (id, val) => {
+    const el = $("#" + id);
+    if (el) el.value = String(val);
+  };
+  setAnimValue("settingAnimStepDelay", anim.stepDelay);
+  setAnimValue("settingAnimReplayDelay", anim.replayDelay);
+  setAnimValue("settingAnimRepeatDelay", anim.repeatDelay);
+  setAnimValue("settingAnimPlayMode", anim.playMode);
+  setAnimValue("settingAnimFlowSpeed", anim.flowSpeed);
+  setAnimValue("settingAnimBoxSpeed", anim.boxSpeed);
+  setAnimValue("settingAnimActiveColor", anim.activeColor);
+  setAnimValue("settingAnimDoneColor", anim.doneColor);
+  setAnimValue("settingAnimBoxColor", anim.boxColor);
+  for (const key of ["line", "box", "text"]) {
+    const id = "settingAnim" + key.charAt(0).toUpperCase() + key.slice(1);
+    const el = $("#" + id);
+    if (el) el.checked = Boolean(anim[key]);
+  }
   const ui = state.settings.llmUi;
   const setSelect = (id, val) => { const el = $("#" + id); if (el) el.value = val; };
   setSelect("settingLlmSource", ui.source);
@@ -11161,6 +11431,48 @@ function wireSettings() {
     applyResponseSide(side);
     try { localStorage.setItem("mp-response-side", side); } catch { /* storage unavailable */ }
   });
+  const animNumberFields = [
+    ["settingAnimStepDelay", "stepDelay", 100, 10000, true],
+    ["settingAnimReplayDelay", "replayDelay", 50, 5000, true],
+    ["settingAnimRepeatDelay", "repeatDelay", 0, 10000, true],
+    ["settingAnimFlowSpeed", "flowSpeed", 0.1, 5, false],
+    ["settingAnimBoxSpeed", "boxSpeed", 0.3, 8, false],
+  ];
+  for (const [id, key, min, max, round] of animNumberFields) {
+    const el = $("#" + id);
+    if (!el) continue;
+    el.addEventListener("input", () => {
+      const num = Number(el.value);
+      if (!Number.isFinite(num)) return;
+      const clamped = Math.min(max, Math.max(min, num));
+      state.settings.animation[key] = round ? Math.round(clamped) : clamped;
+      saveSettings();
+      onMermaidAnimationSettingsChanged();
+    });
+    el.addEventListener("change", () => {
+      el.value = String(state.settings.animation[key]);
+    });
+  }
+  $("#settingAnimPlayMode")?.addEventListener("change", (event) => {
+    state.settings.animation.playMode = event.target.value === "once" ? "once" : "loop";
+    saveSettings();
+    onMermaidAnimationSettingsChanged();
+  });
+  for (const [id, key] of [["settingAnimActiveColor", "activeColor"], ["settingAnimDoneColor", "doneColor"], ["settingAnimBoxColor", "boxColor"]]) {
+    $("#" + id)?.addEventListener("input", (event) => {
+      if (!/^#[0-9a-f]{6}$/i.test(event.target.value)) return;
+      state.settings.animation[key] = event.target.value;
+      saveSettings();
+      onMermaidAnimationSettingsChanged();
+    });
+  }
+  for (const [id, key] of [["settingAnimLine", "line"], ["settingAnimBox", "box"], ["settingAnimText", "text"]]) {
+    $("#" + id)?.addEventListener("change", (event) => {
+      state.settings.animation[key] = Boolean(event.target.checked);
+      saveSettings();
+      onMermaidAnimationSettingsChanged();
+    });
+  }
   $("#settingLlmSource")?.addEventListener("change", (event) => {
     readSettingsInputs();
     state.settings.llmUi.source = event.target.value === "local" ? "local" : "cloud";
@@ -12090,6 +12402,8 @@ function init() {
     });
   });
 
+  wireSettings();
+
   if (isTestDataStandalone()) {
     loadCollections()
       .then(() => loadTestData())
@@ -12116,7 +12430,6 @@ function init() {
     return;
   }
 
-  wireSettings();
   wireChat();
   applyFeatureVisibility();
   renderChatVisibility();

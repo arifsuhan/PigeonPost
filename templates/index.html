@@ -849,9 +849,8 @@
         <h3>Test Matrix</h3>
         <div class="ds-head-actions">
           <button id="testMatrixDiagramBtn" class="btn small ghost" type="button" title="Hide the Mermaid syntax" aria-pressed="true">Diagram</button>
-          <button id="testMatrixMatrixBtn" class="btn small ghost" type="button" title="Make pair-wise tables from the Mermaid syntax">Pair Wise</button>
-          <button id="testMatrixE2EBtn" class="btn small ghost" type="button" title="List flows from start to end, with scopes such as alt and else" aria-pressed="false">E2E Trace</button>
-          <button id="testMatrixDecisionBtn" class="btn small ghost" type="button" title="Make a decision table: participant labels as columns, messages as cells" aria-pressed="false">Decision Table</button>
+          <button id="testMatrixMatrixBtn" class="btn small ghost" type="button" title="Show or hide the pair-wise tables from the Mermaid syntax" aria-pressed="false">Pair Wise</button>
+          <button id="testMatrixDecisionBtn" class="btn small ghost" type="button" title="Show or hide the decision table: participant labels as columns, messages as cells" aria-pressed="false">Decision Table</button>
           <button id="testMatrixLayoutBtn" class="btn small ghost" type="button" title="Show the rendered diagram at the bottom">Bottom</button>
           <button id="testMatrixRenderBtn" class="btn small" type="button" title="Render the diagram. Click again to hide it." aria-pressed="true">Render</button>
           <button id="testMatrixOpenTabBtn" class="btn small ghost" type="button" title="Open Test Matrix in a new browser tab">Open in new tab</button>
@@ -872,6 +871,7 @@
           <span class="field-label">Mermaid syntax</span>
           <textarea id="testMatrixInput" class="code" spellcheck="false" autocomplete="off"></textarea>
         </label>
+        <div id="testMatrixSplitter" class="matrix-diagram-splitter" role="separator" title="Drag to resize the Diagram and Render panes" aria-label="Resize the Diagram and Render panes"></div>
         <div id="testMatrixPreviewWrap" class="matrix-diagram-preview-wrap">
           <div class="matrix-preview-head">
             <span class="field-label">Rendered</span>
@@ -880,6 +880,8 @@
               <span id="testMatrixZoomLabel" class="matrix-zoom-label" aria-live="polite">100%</span>
               <button id="testMatrixZoomInBtn" class="btn small ghost" type="button" title="Zoom in" aria-label="Zoom in">+</button>
               <button id="testMatrixZoomResetBtn" class="btn small ghost" type="button" title="Reset zoom to 100%">Reset</button>
+              <button id="testMatrixAnimateBtn" class="btn small ghost" type="button" title="Animate the diagram flow" aria-pressed="false">Animate</button>
+              <button id="testMatrixSettingsBtn" class="btn small ghost" type="button" title="Open the animation settings">Settings</button>
             </div>
           </div>
           <div id="testMatrixPreview" class="matrix-diagram-preview">
@@ -892,7 +894,14 @@
         </div>
       </div>
       <div id="testMatrixTableWrap" class="matrix-diagram-table-wrap" hidden>
-        <span id="testMatrixTableLabel" class="field-label">Pair Wise</span>
+        <div id="testMatrixTableResizer" class="matrix-diagram-table-resizer" role="separator" title="Drag up or down to resize the table" aria-label="Resize the table"></div>
+        <div class="matrix-table-head">
+          <span id="testMatrixTableLabel" class="field-label">Pair Wise</span>
+          <div class="matrix-table-actions">
+            <button id="testMatrixExportCsvBtn" class="btn small ghost" type="button" title="Download all sections of this table as a CSV file" disabled>Export CSV</button>
+            <button id="testMatrixExportMessagesCsvBtn" class="btn small ghost" type="button" title="Download only the Messages section as a CSV file" hidden disabled>Export Messages CSV</button>
+          </div>
+        </div>
         <div id="testMatrixTable" class="matrix-diagram-table"></div>
       </div>
     </div>
@@ -1110,6 +1119,57 @@
               <option value="right">Right side</option>
             </select>
           </label>
+        </div>
+      </section>
+
+      <section class="settings-section" id="settingsAnimationSection">
+        <h4>Test Matrix animation</h4>
+        <p class="hint">These settings apply to the Animate button in Test Matrix.</p>
+        <div class="settings-grid">
+          <label class="field">
+            <span class="field-label">Step delay (ms)</span>
+            <input id="settingAnimStepDelay" type="number" min="100" max="10000" step="50" />
+          </label>
+          <label class="field">
+            <span class="field-label">Branch restart delay (ms)</span>
+            <input id="settingAnimReplayDelay" type="number" min="50" max="5000" step="50" />
+          </label>
+          <label class="field">
+            <span class="field-label">Play mode</span>
+            <select id="settingAnimPlayMode">
+              <option value="loop">Loop</option>
+              <option value="once">Once</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Pause before repeat (ms)</span>
+            <input id="settingAnimRepeatDelay" type="number" min="0" max="10000" step="50" />
+          </label>
+          <label class="field">
+            <span class="field-label">Line flow speed (s)</span>
+            <input id="settingAnimFlowSpeed" type="number" min="0.1" max="5" step="0.05" />
+          </label>
+          <label class="field">
+            <span class="field-label">Box pulse speed (s)</span>
+            <input id="settingAnimBoxSpeed" type="number" min="0.3" max="8" step="0.1" />
+          </label>
+          <label class="field">
+            <span class="field-label">Active color</span>
+            <input id="settingAnimActiveColor" type="color" />
+          </label>
+          <label class="field">
+            <span class="field-label">Done color</span>
+            <input id="settingAnimDoneColor" type="color" />
+          </label>
+          <label class="field">
+            <span class="field-label">Box color</span>
+            <input id="settingAnimBoxColor" type="color" />
+          </label>
+        </div>
+        <div class="settings-anim-checks">
+          <label class="setting-check"><input id="settingAnimLine" type="checkbox" /><span>Line flow animation</span></label>
+          <label class="setting-check"><input id="settingAnimBox" type="checkbox" /><span>Box color animation</span></label>
+          <label class="setting-check"><input id="settingAnimText" type="checkbox" /><span>Message text highlight</span></label>
         </div>
       </section>
 

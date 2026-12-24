@@ -1223,10 +1223,31 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
   min-height: 340px;
   min-width: 0;
 }
-.matrix-diagram-body.side { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.matrix-diagram-body.bottom { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(140px, 30vh) minmax(220px, 1fr); }
+.matrix-diagram-body.side { grid-template-columns: minmax(0, 1fr) 10px minmax(0, 1fr); }
+.matrix-diagram-body.bottom { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(140px, 30vh) 10px minmax(220px, 1fr); }
+.matrix-diagram-splitter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: transparent;
+  touch-action: none;
+}
+.matrix-diagram-splitter::after {
+  content: "";
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.15s ease;
+}
+.matrix-diagram-body.side .matrix-diagram-splitter { cursor: col-resize; }
+.matrix-diagram-body.side .matrix-diagram-splitter::after { width: 4px; height: 46px; }
+.matrix-diagram-body.bottom .matrix-diagram-splitter { cursor: row-resize; }
+.matrix-diagram-body.bottom .matrix-diagram-splitter::after { width: 46px; height: 4px; }
+.matrix-diagram-splitter:hover::after,
+.matrix-diagram-splitter.dragging::after { background: var(--accent); }
 .matrix-diagram-source { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
-.matrix-diagram-source textarea.code { flex: 1 1 auto; min-height: 160px; resize: vertical; }
+.matrix-diagram-source textarea.code { flex: 1 1 auto; min-height: 160px; resize: none; }
 .matrix-diagram-body.bottom .matrix-diagram-source textarea.code { height: 100%; }
 .matrix-diagram-preview-wrap { position: relative; display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
 .matrix-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -1267,6 +1288,68 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
   justify-content: flex-start;
 }
 .matrix-diagram-preview svg { max-width: 100%; height: auto; display: block; margin: 0 auto; flex: 0 0 auto; }
+@keyframes matrixFlowDash {
+  to { stroke-dashoffset: -28; }
+}
+@keyframes matrixBoxPulse {
+  0%, 100% { stroke: var(--mp-anim-box); filter: drop-shadow(0 0 1px transparent); }
+  50% { stroke: var(--mp-anim-active); filter: drop-shadow(0 0 6px var(--mp-anim-box)); }
+}
+.matrix-diagram-preview.mermaid-animate {
+  --mp-anim-active: #f59e0b;
+  --mp-anim-done: var(--green);
+  --mp-anim-box: #38bdf8;
+  --mp-anim-flow-speed: 0.6s;
+  --mp-anim-box-speed: 1.6s;
+}
+.matrix-diagram-preview.mermaid-animate svg .matrix-step-active:not(.messageText),
+.matrix-diagram-preview.mermaid-animate svg .matrix-step-active path,
+.matrix-diagram-preview.mermaid-animate svg .matrix-step-active line {
+  stroke: var(--mp-anim-active) !important;
+  stroke-width: 3px !important;
+  filter: drop-shadow(0 0 6px var(--mp-anim-active));
+}
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-line) svg .matrix-step-active:not(.messageText),
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-line) svg .matrix-step-active path,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-line) svg .matrix-step-active line {
+  stroke-dasharray: 7 5 !important;
+  animation: matrixFlowDash var(--mp-anim-flow-speed) linear infinite !important;
+}
+.matrix-diagram-preview.mermaid-animate svg .matrix-step-done:not(.messageText),
+.matrix-diagram-preview.mermaid-animate svg .matrix-step-done path,
+.matrix-diagram-preview.mermaid-animate svg .matrix-step-done line {
+  stroke: var(--mp-anim-done) !important;
+  filter: drop-shadow(0 0 2px var(--mp-anim-done));
+}
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-text) svg .messageText.matrix-step-active {
+  fill: var(--mp-anim-active) !important;
+  font-weight: 700;
+}
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-text) svg .messageText.matrix-step-done {
+  fill: var(--mp-anim-done) !important;
+}
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node rect,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node polygon,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node circle,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node ellipse,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .actor,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .labelBox,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .classGroup rect,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .entityBox {
+  animation: matrixBoxPulse var(--mp-anim-box-speed) ease-in-out infinite;
+}
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) rect,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) polygon,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) circle,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) ellipse {
+  animation-delay: calc(var(--mp-anim-box-speed) / 4);
+}
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) rect,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) polygon,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) circle,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) ellipse {
+  animation-delay: calc(var(--mp-anim-box-speed) / 2);
+}
 .matrix-diagram-preview .empty { white-space: pre-wrap; overflow-wrap: anywhere; }
 .matrix-diagram-body[hidden],
 .matrix-diagram-source[hidden],
@@ -1274,6 +1357,10 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .matrix-diagram-table-wrap[hidden] { display: none !important; }
 .matrix-diagram-body.side.hide-source,
 .matrix-diagram-body.side.hide-preview { grid-template-columns: minmax(0, 1fr); }
+.matrix-diagram-body.side.hide-source .matrix-diagram-splitter,
+.matrix-diagram-body.side.hide-preview .matrix-diagram-splitter,
+.matrix-diagram-body.bottom.hide-source .matrix-diagram-splitter,
+.matrix-diagram-body.bottom.hide-preview .matrix-diagram-splitter { display: none; }
 .matrix-diagram-body.bottom.hide-source { grid-template-rows: minmax(220px, 1fr); }
 .matrix-diagram-body.bottom.hide-preview { grid-template-rows: minmax(140px, 1fr); }
 .matrix-diagram-table-wrap {
@@ -1283,8 +1370,38 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
   min-height: 0;
   max-height: 40vh;
   flex: 0 0 auto;
+  position: relative;
 }
 .matrix-diagram-body[hidden] + .matrix-diagram-table-wrap { max-height: none; flex: 1 1 auto; }
+.matrix-table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.matrix-table-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.settings-anim-checks { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+.matrix-diagram-table-resizer {
+  height: 12px;
+  margin: -4px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: row-resize;
+  touch-action: none;
+  flex: 0 0 auto;
+}
+.matrix-diagram-table-resizer::after {
+  content: "";
+  width: 46px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.15s ease;
+}
+.matrix-diagram-table-resizer:hover::after,
+.matrix-diagram-table-resizer.dragging::after { background: var(--accent); }
 .matrix-diagram-table {
   flex: 1 1 auto;
   min-height: 0;
@@ -1971,7 +2088,7 @@ html.testmatrix-standalone #testMatrixModal .modal-card {
 html.testmatrix-standalone #testMatrixOpenTabBtn { display: none; }
 html.testmatrix-standalone .matrix-diagram-body { flex: 1 1 auto; min-height: 0; }
 html.testmatrix-standalone .matrix-diagram-body.side { grid-template-rows: minmax(0, 1fr); }
-html.testmatrix-standalone .matrix-diagram-body.bottom { grid-template-rows: minmax(140px, 34%) minmax(0, 1fr); }
+html.testmatrix-standalone .matrix-diagram-body.bottom { grid-template-rows: minmax(140px, 34%) 10px minmax(0, 1fr); }
 
 @media (max-width: 1100px) {
   .layout.proxy-open {
