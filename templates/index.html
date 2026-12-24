@@ -849,8 +849,9 @@
         <h3>Test Matrix</h3>
         <div class="ds-head-actions">
           <button id="testMatrixDiagramBtn" class="btn small ghost" type="button" title="Hide the Mermaid syntax" aria-pressed="true">Diagram</button>
-          <button id="testMatrixMatrixBtn" class="btn small ghost" type="button" title="Make a table from the Mermaid syntax">Matrix</button>
-          <button id="testMatrixE2EBtn" class="btn small ghost" type="button" title="Flatten each round-trip call chain into one row" aria-pressed="false">E2E Trace</button>
+          <button id="testMatrixMatrixBtn" class="btn small ghost" type="button" title="Make pair-wise tables from the Mermaid syntax">Pair Wise</button>
+          <button id="testMatrixE2EBtn" class="btn small ghost" type="button" title="List flows from start to end, with scopes such as alt and else" aria-pressed="false">E2E Trace</button>
+          <button id="testMatrixDecisionBtn" class="btn small ghost" type="button" title="Make a decision table: participant labels as columns, messages as cells" aria-pressed="false">Decision Table</button>
           <button id="testMatrixLayoutBtn" class="btn small ghost" type="button" title="Show the rendered diagram at the bottom">Bottom</button>
           <button id="testMatrixRenderBtn" class="btn small" type="button" title="Render the diagram. Click again to hide it." aria-pressed="true">Render</button>
           <button id="testMatrixOpenTabBtn" class="btn small ghost" type="button" title="Open Test Matrix in a new browser tab">Open in new tab</button>
@@ -872,14 +873,26 @@
           <textarea id="testMatrixInput" class="code" spellcheck="false" autocomplete="off"></textarea>
         </label>
         <div id="testMatrixPreviewWrap" class="matrix-diagram-preview-wrap">
-          <span class="field-label">Rendered</span>
+          <div class="matrix-preview-head">
+            <span class="field-label">Rendered</span>
+            <div class="matrix-zoom-controls" role="group" aria-label="Diagram zoom">
+              <button id="testMatrixZoomOutBtn" class="btn small ghost" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+              <span id="testMatrixZoomLabel" class="matrix-zoom-label" aria-live="polite">100%</span>
+              <button id="testMatrixZoomInBtn" class="btn small ghost" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+              <button id="testMatrixZoomResetBtn" class="btn small ghost" type="button" title="Reset zoom to 100%">Reset</button>
+            </div>
+          </div>
           <div id="testMatrixPreview" class="matrix-diagram-preview">
             <p class="empty">Write Mermaid syntax and press Render.</p>
+          </div>
+          <div id="testMatrixError" class="matrix-error-pop" role="alert" hidden>
+            <span id="testMatrixErrorText"></span>
+            <button id="testMatrixErrorClose" class="icon-btn" type="button" title="Close error" aria-label="Close error">✕</button>
           </div>
         </div>
       </div>
       <div id="testMatrixTableWrap" class="matrix-diagram-table-wrap" hidden>
-        <span class="field-label">Matrix</span>
+        <span id="testMatrixTableLabel" class="field-label">Pair Wise</span>
         <div id="testMatrixTable" class="matrix-diagram-table"></div>
       </div>
     </div>

@@ -154,7 +154,8 @@ const state = {
     source: MERMAID_DEFAULT_SOURCE,
     renderedSource: "",
     savedId: null,
-    tableMode: "matrix", // "matrix" | "e2e"
+    tableMode: "matrix", // "matrix" | "e2e" | "decision"
+    zoom: 1,
   },
   matrixDraft: null,
   matrixCollectionRaw: null,  // raw collection linked to the open matrix
@@ -8504,7 +8505,7 @@ function parseMermaidFlowNodeToken(text) {
   return { id, label: id, shape: "Default" };
 }
 
-function parseMermaidFlow(lines) {
+function parseMermaidFlowData(lines) {
   const nodes = new Map();
   const edges = [];
   const addNode = (raw) => {
@@ -8554,6 +8555,15 @@ function parseMermaidFlow(lines) {
       }
     }
   }
+  return { nodes, edges };
+}
+
+function parseMermaidFlow(lines) {
+  const { nodes, edges } = parseMermaidFlowData(lines);
+  const labelOf = (id) => {
+    const node = nodes.get(id);
+    return node && node.label ? node.label : id;
+  };
   const tables = [];
   if (nodes.size) {
     tables.push({
@@ -8563,7 +8573,11 @@ function parseMermaidFlow(lines) {
     });
   }
   if (edges.length) {
-    tables.push({ title: "Connections", columns: ["From", "To", "Label"], rows: edges });
+    tables.push({
+      title: "Connections",
+      columns: ["From", "To", "Label"],
+      rows: edges.map(([from, to, label]) => [labelOf(from), labelOf(to), label]),
+    });
   }
   return tables;
 }
@@ -8582,6 +8596,18 @@ function mermaidColorMap(ids) {
     index += 1;
   }
   return map;
+}
+
+function mermaidSequenceMessage(line) {
+  const m = line.match(/^([\p{L}\p{N}_@.]+)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*([+-]?)([\p{L}\p{N}_@.]+)\s*:\s*(.*)$/u);
+  if (!m) return null;
+  return {
+    from: m[1],
+    to: m[4],
+    arrow: m[2],
+    activation: m[3] || "",
+    text: mermaidCleanText(m[5]),
+  };
 }
 
 function parseMermaidSequenceEntries(lines) {
@@ -8608,27 +8634,77 @@ function parseMermaidSequenceEntries(lines) {
       notes.push([m[1].split(",").map((s) => s.trim()).join(", "), mermaidCleanText(m[2])]);
       continue;
     }
-    if (/^(?:loop|alt|else|opt|par|and|end|rect|activate|deactivate|autonumber|critical|break|box|destroy)\b/i.test(line)) continue;
-    m = line.match(/^([\p{L}\p{N}_@.]+)\s*(<<-->>|<<->>|-->>|->>|-->|->|--x|-x|--\)|-\))\s*([+-]?)([\p{L}\p{N}_@.]+)\s*:\s*(.*)$/u);
-    if (m) {
-      addParticipant(m[1]);
-      addParticipant(m[4]);
-      entries.push({
-        from: m[1],
-        to: m[4],
-        arrow: m[2],
-        activation: m[3] || "",
-        text: mermaidCleanText(m[5]),
-      });
+    const entry = mermaidSequenceMessage(line);
+    if (entry) {
+      addParticipant(entry.from);
+      addParticipant(entry.to);
+      entries.push(entry);
     }
   }
   return { participants, entries, notes };
 }
 
+function buildMermaidDecisionTable(source) {
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  if (!/^sequencediagram\b/.test(first.toLowerCase())) return [];
+  const { participants } = parseMermaidSequenceEntries(lines);
+  const ids = [...participants.keys()];
+  if (!ids.length) return [];
+  const flows = [];
+  collectMermaidSequenceFlows(parseMermaidSequenceFlowTree(lines), [], [], flows, 500);
+  if (!flows.length) return [];
+  const labelOf = (id) => {
+    const participant = participants.get(id);
+    return participant && participant.label ? participant.label : id;
+  };
+  const columns = ["Case", ...ids.map(labelOf)];
+  const colors = mermaidParticipantColors(participants);
+  const rows = flows.map((flow) => {
+    const caseName = flow.conditions.length ? flow.conditions.join(" / ") : "Default";
+    const cells = ids.map((id) => {
+      const sent = flow.entries
+        .filter((entry) => entry.from === id)
+        .map((entry) => (entry.text ? entry.text : `→ ${labelOf(entry.to)}`));
+      return sent.length ? sent.join("\n") : "—";
+    });
+    return [caseName, ...cells];
+  });
+  return [{
+    title: "Decision Table",
+    columns,
+    rows,
+    headerColors: columns.map((label) => colors[label]),
+    colors,
+    multiline: true,
+  }];
+}
+
+function mermaidParticipantColors(participants) {
+  const colors = {};
+  let index = 0;
+  for (const participant of participants.values()) {
+    const color = MERMAID_ID_PALETTE[index % MERMAID_ID_PALETTE.length];
+    index += 1;
+    colors[participant.id] = color;
+    if (participant.label) colors[participant.label] = color;
+  }
+  return colors;
+}
+
 function parseMermaidSequence(lines) {
   const { participants, entries, notes } = parseMermaidSequenceEntries(lines);
-  const messages = entries.map((entry, index) => [String(index + 1), entry.from, entry.to, entry.text]);
-  const colors = mermaidColorMap([...participants.keys()]);
+  const labelOf = (id) => {
+    const participant = participants.get(id);
+    return participant && participant.label ? participant.label : id;
+  };
+  const messages = entries.map((entry, index) => [
+    String(index + 1), labelOf(entry.from), labelOf(entry.to), entry.text,
+  ]);
+  const colors = mermaidParticipantColors(participants);
+  const noteRows = notes.map(([who, text]) => [
+    who.split(",").map((id) => labelOf(id.trim())).join(", "), text,
+  ]);
   const tables = [];
   if (participants.size) {
     tables.push({
@@ -8642,51 +8718,158 @@ function parseMermaidSequence(lines) {
   if (messages.length) {
     tables.push({ title: "Messages", columns: ["#", "From", "To", "Message"], rows: messages, idColumns: [1, 2], colors });
   }
-  if (notes.length) {
-    tables.push({ title: "Notes", columns: ["Who", "Note"], rows: notes, idColumns: [0], colors });
+  if (noteRows.length) {
+    tables.push({ title: "Notes", columns: ["Who", "Note"], rows: noteRows, idColumns: [0], colors });
   }
   return tables;
 }
 
-/* Round-trip chains: a call from X that returns to X closes one trace row. */
-function buildMermaidRoundTrips(entries) {
-  const chains = [];
-  let current = null;
-  for (const entry of entries) {
-    if (!current) {
-      current = { start: entry.from, entries: [] };
-      chains.push(current);
+/* Sequence flow tree: alt/else blocks hold branches, other blocks stay linear. */
+function parseMermaidSequenceFlowTree(lines) {
+  const rootItems = [];
+  const stack = [{ items: rootItems, block: null }];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("%%") || /^sequenceDiagram\b/i.test(line)) continue;
+    let m = line.match(/^alt\b\s*(.*)$/i);
+    if (m) {
+      const block = { branches: [{ condition: mermaidCleanText(m[1] || "alt") || "alt", items: [] }] };
+      stack[stack.length - 1].items.push(block);
+      stack.push({ items: block.branches[0].items, block });
+      continue;
     }
-    current.entries.push(entry);
-    if (current.entries.length >= 2 && entry.to === current.start) current = null;
+    m = line.match(/^else\b\s*(.*)$/i);
+    if (m && stack.length > 1) {
+      const top = stack[stack.length - 1];
+      if (top.block) {
+        const branch = { condition: mermaidCleanText(m[1] || "else") || "else", items: [] };
+        top.block.branches.push(branch);
+        top.items = branch.items;
+      }
+      continue;
+    }
+    if (/^(?:opt|loop|par|critical|break|rect|box)\b/i.test(line)) {
+      stack.push({ items: stack[stack.length - 1].items, block: null });
+      continue;
+    }
+    if (/^end\b/i.test(line)) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const entry = mermaidSequenceMessage(line);
+    if (entry) stack[stack.length - 1].items.push(entry);
   }
-  return chains;
+  return rootItems;
+}
+
+function collectMermaidSequenceFlows(items, entries, conditions, out, limit) {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item.branches) {
+      const rest = items.slice(i + 1);
+      for (const branch of item.branches) {
+        if (out.length >= limit) return;
+        const nextConditions = branch.condition ? [...conditions, branch.condition] : conditions;
+        collectMermaidSequenceFlows(branch.items.concat(rest), entries, nextConditions, out, limit);
+      }
+      return;
+    }
+    entries = entries.concat(item);
+  }
+  if (entries.length) out.push({ entries, conditions });
+}
+
+function buildMermaidSequenceFlowTrace(lines, participants) {
+  const tree = parseMermaidSequenceFlowTree(lines);
+  const flows = [];
+  collectMermaidSequenceFlows(tree, [], [], flows, 500);
+  if (!flows.length) return [];
+  const labelOf = (id) => {
+    const participant = participants.get(id);
+    return participant && participant.label ? participant.label : id;
+  };
+  const rows = flows.map((flow, index) => {
+    let text = flow.entries.length ? labelOf(flow.entries[0].from) : "";
+    let current = flow.entries.length ? flow.entries[0].from : null;
+    for (const entry of flow.entries) {
+      if (entry.from !== current) {
+        text += ` ; ${labelOf(entry.from)}`;
+        current = entry.from;
+      }
+      text += entry.text
+        ? ` -- ${entry.text} --> ${labelOf(entry.to)}`
+        : ` → ${labelOf(entry.to)}`;
+      current = entry.to;
+    }
+    if (flow.conditions.length) text = `[${flow.conditions.join(" / ")}] ${text}`;
+    return [String(index + 1), text, String(flow.entries.length)];
+  });
+  return [{ title: "E2E Trace", columns: ["#", "Flow", "Steps"], rows }];
+}
+
+function buildMermaidFlowTrace(lines) {
+  const { nodes, edges } = parseMermaidFlowData(lines);
+  if (!nodes.size) return [];
+  const labelOf = (id) => {
+    const node = nodes.get(id);
+    return node && node.label ? node.label : id;
+  };
+  const outgoing = new Map();
+  const incoming = new Map();
+  for (const id of nodes.keys()) {
+    outgoing.set(id, []);
+    incoming.set(id, []);
+  }
+  for (const [from, to, label] of edges) {
+    if (!outgoing.has(from) || !outgoing.has(to)) continue;
+    outgoing.get(from).push({ to, label });
+    incoming.get(to).push(from);
+  }
+  const roots = [...nodes.keys()].filter((id) => incoming.get(id).length === 0);
+  const starts = roots.length ? roots : [...nodes.keys()];
+  const paths = [];
+  const limit = 500;
+  const walk = (id, visited, path) => {
+    if (paths.length >= limit) return;
+    const forward = (outgoing.get(id) || []).filter((edge) => !visited.has(edge.to));
+    if (!forward.length) {
+      paths.push([...path]);
+      return;
+    }
+    for (const edge of forward) {
+      visited.add(edge.to);
+      path.push({ id: edge.to, edgeLabel: edge.label });
+      walk(edge.to, visited, path);
+      path.pop();
+      visited.delete(edge.to);
+    }
+  };
+  for (const start of starts) {
+    if (paths.length >= limit) break;
+    walk(start, new Set([start]), [{ id: start, edgeLabel: "" }]);
+  }
+  if (!paths.length) return [];
+  const rows = paths.map((path, index) => {
+    let flow = labelOf(path[0].id);
+    for (let i = 1; i < path.length; i += 1) {
+      const step = path[i];
+      flow += step.edgeLabel
+        ? ` -- ${step.edgeLabel} --> ${labelOf(step.id)}`
+        : ` → ${labelOf(step.id)}`;
+    }
+    return [String(index + 1), flow, String(Math.max(0, path.length - 1))];
+  });
+  return [{ title: "E2E Trace", columns: ["#", "Flow", "Steps"], rows }];
 }
 
 function buildMermaidE2ETrace(source) {
   const lines = mermaidSourceLines(source);
   const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
-  if (!/^sequencediagram\b/i.test(first.toLowerCase())) return [];
-  const { participants, entries } = parseMermaidSequenceEntries(lines);
-  const chains = buildMermaidRoundTrips(entries);
-  if (!chains.length) return [];
-  const ids = [...participants.keys()];
-  if (!ids.length) return [];
-  const colors = mermaidColorMap(ids);
-  const rows = chains.map((chain) => ids.map((id) => {
-    const sent = chain.entries
-      .filter((entry) => entry.from === id)
-      .map((entry) => (entry.text ? `→ ${entry.to}: ${entry.text}` : `→ ${entry.to}`));
-    return sent.length ? sent.join("\n") : "—";
-  }));
-  return [{
-    title: "E2E Trace",
-    columns: ids,
-    rows,
-    headerColors: ids.map((id) => colors[id]),
-    colors,
-    multiline: true,
-  }];
+  const type = first.toLowerCase();
+  if (/^(flowchart|graph)\b/.test(type)) return buildMermaidFlowTrace(lines);
+  if (!/^sequencediagram\b/.test(type)) return [];
+  const { participants } = parseMermaidSequenceEntries(lines);
+  return buildMermaidSequenceFlowTrace(lines, participants);
 }
 
 function parseMermaidClass(lines) {
@@ -8732,15 +8915,27 @@ function parseMermaidClass(lines) {
       members.push([m[1], m[2]]);
     }
   }
+  const labelOf = (name) => {
+    const cls = classes.get(name);
+    return cls && cls.label ? cls.label : name;
+  };
   const tables = [];
   if (classes.size) {
     tables.push({ title: "Classes", columns: ["Name", "Label"], rows: [...classes.values()].map((c) => [c.name, c.label]) });
   }
   if (relations.length) {
-    tables.push({ title: "Relationships", columns: ["From", "Relation", "To", "Label"], rows: relations });
+    tables.push({
+      title: "Relationships",
+      columns: ["From", "Relation", "To", "Label"],
+      rows: relations.map(([from, rel, to, label]) => [labelOf(from), rel, labelOf(to), label]),
+    });
   }
   if (members.length) {
-    tables.push({ title: "Members", columns: ["Class", "Member"], rows: members.map(([cls, mem]) => [cls, mermaidCleanText(mem)]) });
+    tables.push({
+      title: "Members",
+      columns: ["Class", "Member"],
+      rows: members.map(([cls, mem]) => [labelOf(cls), mermaidCleanText(mem)]),
+    });
   }
   return tables;
 }
@@ -8780,12 +8975,20 @@ function parseMermaidState(lines) {
     m = line.match(/^([\p{L}\p{N}_@.*-]+)\s*:\s*(.+)$/u);
     if (m) addState(m[1], m[2]);
   }
+  const labelOf = (id) => {
+    const stateEntry = states.get(id);
+    return stateEntry && stateEntry.desc ? stateEntry.desc : id;
+  };
   const tables = [];
   if (states.size) {
     tables.push({ title: "States", columns: ["State", "Description"], rows: [...states.values()].map((s) => [s.id, s.desc]) });
   }
   if (transitions.length) {
-    tables.push({ title: "Transitions", columns: ["From", "To", "Label"], rows: transitions });
+    tables.push({
+      title: "Transitions",
+      columns: ["From", "To", "Label"],
+      rows: transitions.map(([from, to, label]) => [labelOf(from), labelOf(to), label]),
+    });
   }
   return tables;
 }
@@ -8971,30 +9174,43 @@ function renderMermaidTables(tables, show, emptyText) {
   if (show !== false) wrap.hidden = false;
 }
 
+function setMermaidTableMode(mode) {
+  state.testMatrix.tableMode = mode;
+  const labels = { matrix: "Pair Wise", e2e: "E2E Trace", decision: "Decision Table" };
+  const tableLabel = $("#testMatrixTableLabel");
+  if (tableLabel) tableLabel.textContent = labels[mode] || "Pair Wise";
+  $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", String(mode === "matrix"));
+  $("#testMatrixE2EBtn")?.setAttribute("aria-pressed", String(mode === "e2e"));
+  $("#testMatrixDecisionBtn")?.setAttribute("aria-pressed", String(mode === "decision"));
+}
+
 function renderMermaidMatrix(show) {
   const input = $("#testMatrixInput");
   if (!input) return;
-  state.testMatrix.tableMode = "matrix";
-  renderMermaidTables(buildMermaidMatrix(input.value), show, "No rows to show. Write Mermaid syntax and press Matrix.");
-  if (show !== false) {
-    $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", "true");
-    $("#testMatrixE2EBtn")?.setAttribute("aria-pressed", "false");
-  }
+  setMermaidTableMode("matrix");
+  renderMermaidTables(buildMermaidMatrix(input.value), show, "No rows to show. Write Mermaid syntax and press Pair Wise.");
 }
 
 function renderMermaidE2ETrace(show) {
   const input = $("#testMatrixInput");
   if (!input) return;
-  state.testMatrix.tableMode = "e2e";
+  setMermaidTableMode("e2e");
   renderMermaidTables(
     buildMermaidE2ETrace(input.value),
     show,
-    "No round-trip trace found. Use a sequenceDiagram with a call from an ID and a return to the same ID.",
+    "No trace found. Use a sequenceDiagram with messages, or a flowchart with connected nodes.",
   );
-  if (show !== false) {
-    $("#testMatrixE2EBtn")?.setAttribute("aria-pressed", "true");
-    $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", "false");
-  }
+}
+
+function renderMermaidDecisionTable(show) {
+  const input = $("#testMatrixInput");
+  if (!input) return;
+  setMermaidTableMode("decision");
+  renderMermaidTables(
+    buildMermaidDecisionTable(input.value),
+    show,
+    "No decisions found. Use a sequenceDiagram with messages.",
+  );
 }
 
 function syncMermaidPaneVisibility() {
@@ -9048,6 +9264,70 @@ function showMermaidMessage(text) {
   preview.appendChild(p);
 }
 
+function hideMermaidError() {
+  const pop = $("#testMatrixError");
+  const text = $("#testMatrixErrorText");
+  if (pop) pop.hidden = true;
+  if (text) text.textContent = "";
+}
+
+function showMermaidError(message) {
+  const pop = $("#testMatrixError");
+  const text = $("#testMatrixErrorText");
+  if (!pop || !text) return;
+  let clean = String(message || "").replace(/\r?\n+/g, " ").replace(/\s+/g, " ").trim();
+  clean = clean.replace(/mermaid\s+version\s+[\d.]+/ig, "").trim();
+  if (!clean || /^syntax error in text/i.test(clean)) {
+    clean = "Syntax error in Mermaid. Check the line and try again.";
+  }
+  if (clean.length > 240) clean = `${clean.slice(0, 237)}...`;
+  text.textContent = clean;
+  pop.hidden = false;
+}
+
+const MERMAID_ZOOM_MIN = 0.25;
+const MERMAID_ZOOM_MAX = 4;
+const MERMAID_ZOOM_STEP = 0.25;
+
+function mermaidZoomValue() {
+  const value = Number(state.testMatrix.zoom);
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(MERMAID_ZOOM_MAX, Math.max(MERMAID_ZOOM_MIN, Math.round(value * 100) / 100));
+}
+
+function applyMermaidZoom() {
+  const zoom = mermaidZoomValue();
+  state.testMatrix.zoom = zoom;
+  const label = $("#testMatrixZoomLabel");
+  if (label) label.textContent = `${Math.round(zoom * 100)}%`;
+  const preview = $("#testMatrixPreview");
+  const svg = preview?.querySelector("svg");
+  if (!svg) return;
+  if (!svg.dataset.baseWidth || !svg.dataset.baseHeight) {
+    const box = svg.viewBox && svg.viewBox.baseVal;
+    let width = box && box.width ? box.width : parseFloat(svg.getAttribute("width"));
+    let height = box && box.height ? box.height : parseFloat(svg.getAttribute("height"));
+    if ((!Number.isFinite(width) || !Number.isFinite(height)) && typeof svg.getBoundingClientRect === "function") {
+      const rect = svg.getBoundingClientRect();
+      width = Number.isFinite(width) && width ? width : rect.width;
+      height = Number.isFinite(height) && height ? height : rect.height;
+    }
+    if (!Number.isFinite(width) || !Number.isFinite(height) || !width || !height) return;
+    svg.dataset.baseWidth = String(width);
+    svg.dataset.baseHeight = String(height);
+  }
+  svg.style.maxWidth = "none";
+  svg.style.width = `${Number(svg.dataset.baseWidth) * zoom}px`;
+  svg.style.height = `${Number(svg.dataset.baseHeight) * zoom}px`;
+  svg.style.display = "block";
+  svg.style.margin = "0 auto";
+}
+
+function setMermaidZoom(value) {
+  state.testMatrix.zoom = value;
+  applyMermaidZoom();
+}
+
 async function renderMermaidDiagram() {
   const input = $("#testMatrixInput");
   const preview = $("#testMatrixPreview");
@@ -9059,10 +9339,12 @@ async function renderMermaidDiagram() {
   state.testMatrix.renderedSource = input.value;
   const seq = ++mermaidRenderSeq;
   if (!source) {
+    hideMermaidError();
     showMermaidMessage("Write Mermaid syntax and press Render.");
     return;
   }
   if (!window.mermaid || typeof window.mermaid.render !== "function") {
+    showMermaidError("The Mermaid library did not load. Reload the page and try again.");
     showMermaidMessage("The Mermaid library did not load. Reload the page and try again.");
     return;
   }
@@ -9070,16 +9352,20 @@ async function renderMermaidDiagram() {
     window.mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
+      suppressErrorRendering: true,
       theme: currentTheme() === "light" ? "default" : "dark",
     });
     const id = `mpMermaid${seq}`;
     const result = await window.mermaid.render(id, source);
     if (seq !== mermaidRenderSeq) return;
     preview.innerHTML = result && result.svg ? result.svg : "";
+    hideMermaidError();
     if (result && typeof result.bindFunctions === "function") result.bindFunctions(preview);
+    applyMermaidZoom();
   } catch (err) {
     if (seq !== mermaidRenderSeq) return;
-    showMermaidMessage(err?.message || "Mermaid could not render this syntax.");
+    showMermaidMessage("Diagram not rendered. Fix the syntax and try again.");
+    showMermaidError(err?.message || "Mermaid could not render this syntax.");
   }
 }
 
@@ -9212,6 +9498,7 @@ function refreshTestMatrixTable() {
   const tableWrap = $("#testMatrixTableWrap");
   if (!tableWrap || tableWrap.hidden) return;
   if (state.testMatrix.tableMode === "e2e") renderMermaidE2ETrace(false);
+  else if (state.testMatrix.tableMode === "decision") renderMermaidDecisionTable(false);
   else renderMermaidMatrix(false);
 }
 
@@ -9310,6 +9597,7 @@ function wireTestMatrixTool() {
   });
   $("#testMatrixMatrixBtn")?.addEventListener("click", () => renderMermaidMatrix(true));
   $("#testMatrixE2EBtn")?.addEventListener("click", () => renderMermaidE2ETrace(true));
+  $("#testMatrixDecisionBtn")?.addEventListener("click", () => renderMermaidDecisionTable(true));
   $("#testMatrixSaveBtn")?.addEventListener("click", saveTestMatrix);
   $("#testMatrixListBtn")?.addEventListener("click", () => {
     const list = $("#testMatrixSavedList");
@@ -9340,6 +9628,19 @@ function wireTestMatrixTool() {
     syncMermaidPaneVisibility();
   });
   $("#testMatrixOpenTabBtn")?.addEventListener("click", openTestMatrixWindow);
+  $("#testMatrixZoomOutBtn")?.addEventListener("click", () => {
+    setMermaidZoom(mermaidZoomValue() - MERMAID_ZOOM_STEP);
+  });
+  $("#testMatrixZoomInBtn")?.addEventListener("click", () => {
+    setMermaidZoom(mermaidZoomValue() + MERMAID_ZOOM_STEP);
+  });
+  $("#testMatrixZoomResetBtn")?.addEventListener("click", () => setMermaidZoom(1));
+  $("#testMatrixErrorClose")?.addEventListener("click", hideMermaidError);
+  $("#testMatrixPreview")?.addEventListener("wheel", (event) => {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    setMermaidZoom(mermaidZoomValue() + (event.deltaY < 0 ? 0.1 : -0.1));
+  }, { passive: false });
   input?.addEventListener("input", (event) => {
     state.testMatrix.source = event.target.value;
     clearTimeout(mermaidRenderTimer);

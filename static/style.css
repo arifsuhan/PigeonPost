@@ -319,7 +319,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
   border: none;
   border-radius: 0;
   padding: 0;
-  overflow: hidden;
+  overflow-y: auto;
 }
 .workspace.testmatrix-tab-view .request-pane .matrix-diagram-body {
   flex: 1 1 auto;
@@ -1215,6 +1215,8 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 
 /* Test Matrix (Mermaid editor and rendered diagram) */
 .matrix-diagram-card { max-height: 88vh; }
+.matrix-diagram-card .modal-head { flex-wrap: wrap; gap: 8px; }
+.matrix-diagram-card .ds-head-actions { flex-wrap: wrap; justify-content: flex-end; }
 .matrix-diagram-body {
   display: grid;
   gap: 12px;
@@ -1226,7 +1228,32 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .matrix-diagram-source { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
 .matrix-diagram-source textarea.code { flex: 1 1 auto; min-height: 160px; resize: vertical; }
 .matrix-diagram-body.bottom .matrix-diagram-source textarea.code { height: 100%; }
-.matrix-diagram-preview-wrap { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
+.matrix-diagram-preview-wrap { position: relative; display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
+.matrix-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.matrix-zoom-controls { display: flex; align-items: center; gap: 4px; }
+.matrix-zoom-label { min-width: 44px; text-align: center; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.matrix-error-pop {
+  position: absolute;
+  top: 26px;
+  right: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(360px, calc(100% - 16px));
+  padding: 8px 8px 8px 11px;
+  border: 1px solid var(--red);
+  border-left: 3px solid var(--red);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow);
+}
+.matrix-error-pop[hidden] { display: none; }
+.matrix-error-pop .icon-btn { flex: 0 0 auto; font-size: 11px; line-height: 1; }
 .matrix-diagram-preview {
   flex: 1 1 auto;
   min-height: 180px;
@@ -1239,7 +1266,7 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
   align-items: flex-start;
   justify-content: flex-start;
 }
-.matrix-diagram-preview svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.matrix-diagram-preview svg { max-width: 100%; height: auto; display: block; margin: 0 auto; flex: 0 0 auto; }
 .matrix-diagram-preview .empty { white-space: pre-wrap; overflow-wrap: anywhere; }
 .matrix-diagram-body[hidden],
 .matrix-diagram-source[hidden],
@@ -1926,15 +1953,16 @@ html.testmatrix-standalone #testMatrixModal {
   inset: 0;
   background: var(--panel);
   z-index: 1;
-  padding: 20px 24px;
+  padding: 12px 16px;
   overflow: hidden;
 }
 html.testmatrix-standalone #testMatrixModal[hidden] { display: none; }
 html.testmatrix-standalone #testMatrixModal .modal-card {
-  width: min(1200px, 100%);
+  width: 100%;
+  max-width: none;
   height: 100%;
   max-height: none;
-  margin: 0 auto;
+  margin: 0;
   border: none;
   border-radius: 0;
   padding: 0;
