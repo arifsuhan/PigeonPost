@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const source = fs.readFileSync(path.join(root, "static", "app.js"), "utf8");
 
-function createApp() {
+function createApp(withDom = false) {
+  const elements = new Map();
   const context = vm.createContext({
     console,
     setTimeout,
@@ -16,7 +17,20 @@ function createApp() {
     Date,
     document: {
       addEventListener() {},
-      querySelector() { return null; },
+      querySelector(selector) {
+        if (!withDom) return null;
+        if (!elements.has(selector)) {
+          elements.set(selector, {
+            value: "",
+            hidden: false,
+            disabled: false,
+            textContent: "",
+            innerHTML: "",
+            classList: { add() {}, remove() {}, toggle() {} },
+          });
+        }
+        return elements.get(selector);
+      },
       querySelectorAll() { return []; },
     },
   });
@@ -26,9 +40,10 @@ function createApp() {
       state, collectVarsFor, runnerVars, findFolderByNamePath,
       loadRunnerNodes, renderResultDetail, runnerCollection,
       runnerEnvironment, runnerCookieScopeId,
+      startRun,
     };
   `, context);
-  return context.__mp;
+  return Object.assign(context.__mp, { __context: context });
 }
 
 function plain(value) {
@@ -160,4 +175,42 @@ test("result view selects which expanded detail blocks are rendered", () => {
   assert.doesNotMatch(noHeaders, /Response headers/);
   assert.doesNotMatch(noHeaders, /Content-Type/);
   assert.doesNotMatch(noHeaders, /Accept/);
+});
+
+test("stopping during a request skips the next inter-request delay", async () => {
+  const app = createApp(true);
+  const { state, __context: context, startRun } = app;
+  let delayWaits = 0;
+  let executed = 0;
+  Object.assign(context, {
+    runnerDelayMs: () => 5000,
+    waitRunnerDelay: async () => { delayWaits += 1; },
+    runnerCollection: () => null,
+    runnerEnvironment: () => null,
+    runnerCookieScopeId: () => "global",
+    runnerSecrets: () => [],
+    executeNode: async (node) => {
+      executed += 1;
+      state.runnerStop = true;
+      return { name: node.name, tests: [], error: null };
+    },
+    showRunnerStart() {},
+    appendRunnerRow() {},
+    showRunnerResult() {},
+    setRunnerProgress() {},
+    recordHistory: async () => {},
+    saveRunReport: async () => {},
+    summarize: () => ({ passed: 0, failed: 0 }),
+    loadCookies() {},
+    renderResult() {},
+  });
+
+  await startRun([
+    { node: { name: "First" }, rowVars: {} },
+    { node: { name: "Second" }, rowVars: {} },
+  ]);
+
+  assert.equal(executed, 1);
+  assert.equal(delayWaits, 0);
+  assert.equal(state.runResults.length, 1);
 });

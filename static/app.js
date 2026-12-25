@@ -6136,6 +6136,7 @@ async function startRun(cases, keepVars = false) {
   const runStartedAt = Date.now();
 
   for (let index = 0; index < picked.length; index += 1) {
+    if (state.runnerStop) break;
     if (index > 0) {
       await waitRunnerDelay(delay);
       if (state.runnerStop) break;
