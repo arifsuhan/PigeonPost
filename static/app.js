@@ -275,6 +275,10 @@ function esc(value) {
   }[c]));
 }
 
+function confirmRowRemoval(label) {
+  return window.confirm(`Remove this ${label}? This cannot be undone.`);
+}
+
 /* Syntax highlighting -------------------------------------------------- */
 const VAR_TOKEN = /(\{\{[^{}\n]*\}\})/g;
 
@@ -3075,7 +3079,9 @@ function addScopeVarRow(key = "", value = "", secret = false) {
   row.querySelector(".e-key").value = key;
   row.querySelector(".e-value").value = value;
   wireSecretToggle(row, secret);
-  row.querySelector(".remove").addEventListener("click", () => row.remove());
+  row.querySelector(".remove").addEventListener("click", () => {
+    if (confirmRowRemoval("variable")) row.remove();
+  });
   wrap.appendChild(row);
 }
 
@@ -3249,6 +3255,7 @@ function addParamRow(key = "", value = "", disabled = false) {
   row.querySelector(".h-value").value = value;
   row.querySelector(".h-check").addEventListener("change", syncParamsFromRows);
   row.querySelector(".remove").addEventListener("click", () => {
+    if (!confirmRowRemoval("query parameter")) return;
     row.remove();
     syncParamsFromRows();
   });
@@ -3401,6 +3408,7 @@ function addBodyFieldRow(kind, field = {}) {
   row.querySelector(".bf-check").addEventListener("change", () => syncBodyFields(kind));
   row.querySelectorAll(".bf-key, .bf-value").forEach((input) => input.addEventListener("input", () => syncBodyFields(kind)));
   row.querySelector(".remove").addEventListener("click", () => {
+    if (!confirmRowRemoval("body field")) return;
     row.remove();
     syncBodyFields(kind);
   });
@@ -3551,6 +3559,7 @@ function addHeaderRow(key = "", value = "", disabled = false) {
   row.querySelector(".h-value").value = value;
   row.dataset.disabled = disabled ? "1" : "";
   row.querySelector(".remove").addEventListener("click", () => {
+    if (!confirmRowRemoval("header")) return;
     row.remove();
     numberHeaderRows();
     syncHeaders();
@@ -6920,7 +6929,9 @@ function addEnvRow(key = "", value = "", secret = false) {
   row.querySelector(".e-key").value = key;
   row.querySelector(".e-value").value = value;
   wireSecretToggle(row, secret);
-  row.querySelector(".remove").addEventListener("click", () => row.remove());
+  row.querySelector(".remove").addEventListener("click", () => {
+    if (confirmRowRemoval("environment variable")) row.remove();
+  });
   $("#envRows").appendChild(row);
 }
 
@@ -7912,6 +7923,7 @@ function renderDatasetGrid() {
     remove.innerHTML = "&#10005;";
     remove.title = "Remove row";
     remove.addEventListener("click", () => {
+      if (!confirmRowRemoval("dataset row")) return;
       const snapshot = readDatasetGrid();
       snapshot.rows.splice(rowIndex, 1);
       Object.assign(state.datasetDraft, snapshot);
@@ -8084,6 +8096,7 @@ function removeDatasetField(index) {
   const draft = collectDatasetDraft();
   if (!draft) return;
   if (draft.fields.length <= 1) { toast("A dataset needs at least one field", true); return; }
+  if (!confirmRowRemoval("dataset field and its values")) return;
   const removed = draft.fields[index];
   draft.fields = draft.fields.filter((_, fieldIndex) => fieldIndex !== index);
   draft.rows = draft.rows.map((row) => {
@@ -9750,6 +9763,7 @@ function removeDecisionRow() {
   if (state.testMatrix.tableMode !== "decision") return;
   const table = (state.testMatrix.tables || [])[0];
   if (!table || !table.rows || !table.rows.length) return;
+  if (!confirmRowRemoval("decision table row")) return;
   const selected = state.testMatrix.decisionSelection;
   const index = selected && selected.row >= 0 && selected.row < table.rows.length
     ? selected.row
@@ -9763,6 +9777,7 @@ function removeDecisionColumn() {
   if (state.testMatrix.tableMode !== "decision") return;
   const table = (state.testMatrix.tables || [])[0];
   if (!table || !table.columns || !table.columns.length) return;
+  if (!confirmRowRemoval("decision table column")) return;
   const selected = state.testMatrix.decisionSelection;
   const index = selected && selected.col >= 0 && selected.col < table.columns.length
     ? selected.col
