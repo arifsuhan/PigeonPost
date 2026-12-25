@@ -42,6 +42,7 @@ function createApp(storedValues = {}) {
       requestSettings, renderRequestDataset, writeRequestDataset,
       buildRequest, loadRunnerNodes, runnerCaseCount, loadProxyConfig,
       applyProxyStatus, updateProxyButtons, proxyCaptureCount,
+      privateNetworkTargetsAllowed, savePrivateNetworkTargetsAllowed,
     };
   `, context);
   return context.__mp;
@@ -305,6 +306,13 @@ test("request body params and headers become dataset fields", () => {
     { name: "Grace", email: "grace@example.com" },
   ]);
   assert.deepEqual(plain(kept.rows), [{ name: "Grace", email: "grace@example.com", "headers_Content-Type": "", "headers_Authorization": "" }]);
+});
+
+test("private-network access is an explicit browser-local opt-in", () => {
+  const { privateNetworkTargetsAllowed, savePrivateNetworkTargetsAllowed } = createApp();
+  assert.equal(privateNetworkTargetsAllowed(), false);
+  savePrivateNetworkTargetsAllowed(true);
+  assert.equal(privateNetworkTargetsAllowed(), true);
 });
 
 test("dataset row fields replace request body values during a run", () => {

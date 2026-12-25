@@ -2462,8 +2462,25 @@ function setScript(item, listen, code) {
 const AUTH_TYPES = new Set(["bearer", "basic", "apikey", "oauth2"]);
 const RAW_LANGS = new Set(["json", "text", "xml", "html", "javascript"]);
 const BODY_MODES = new Set(["none", "raw", "urlencoded", "formdata", "file"]);
+const PRIVATE_NETWORK_SETTING_KEY = "mp-allow-private-network";
 const DEFAULT_REQUEST_SETTINGS = Object.freeze({ timeoutMs: 30000, followRedirects: true, verifySsl: true, sendCookies: true });
 const CODE_LANGS = new Set(["curl", "js", "python"]);
+
+function privateNetworkTargetsAllowed() {
+  try {
+    return localStorage.getItem(PRIVATE_NETWORK_SETTING_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function savePrivateNetworkTargetsAllowed(enabled) {
+  try {
+    localStorage.setItem(PRIVATE_NETWORK_SETTING_KEY, enabled ? "true" : "false");
+  } catch {
+    toast("Could not save the private-network setting", true);
+  }
+}
 
 /* Request options: timeout in ms, follow redirects, verify SSL, send cookies. */
 function normalizeRequestSettings(settings) {
@@ -2520,6 +2537,8 @@ function renderRequestSettings(item) {
   if (verify) verify.checked = settings.verifySsl;
   const sendCookies = $("#reqSendCookies");
   if (sendCookies) sendCookies.checked = settings.sendCookies;
+  const allowPrivateNetwork = $("#reqAllowPrivateNetwork");
+  if (allowPrivateNetwork) allowPrivateNetwork.checked = privateNetworkTargetsAllowed();
 }
 
 function writeRequestSettings(patch) {
@@ -5161,6 +5180,7 @@ function createPm({ response, request, vars, runtimeVars, results, pending = [],
             followRedirects: built.settings.followRedirects,
             verifySsl: built.settings.verifySsl,
             sendCookies: built.settings.sendCookies !== false,
+            allowPrivateNetwork: privateNetworkTargetsAllowed(),
             cookieScopeId: requestCookieScope,
           }),
         });
@@ -5278,6 +5298,7 @@ async function executeNode(node, rowVars = null, context = null) {
           followRedirects: request.settings.followRedirects,
           verifySsl: request.settings.verifySsl,
           sendCookies: request.settings.sendCookies !== false,
+          allowPrivateNetwork: privateNetworkTargetsAllowed(),
           cookieScopeId: cookieScope,
         }),
       });
@@ -12301,6 +12322,9 @@ function wireEditor() {
   });
   $("#reqSendCookies").addEventListener("change", () => {
     writeRequestSettings({ sendCookies: $("#reqSendCookies").checked });
+  });
+  $("#reqAllowPrivateNetwork").addEventListener("change", () => {
+    savePrivateNetworkTargetsAllowed($("#reqAllowPrivateNetwork").checked);
   });
   $("#reqDatasetSelect")?.addEventListener("change", (event) => {
     writeRequestDataset(event.target.value);

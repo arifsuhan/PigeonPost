@@ -7,12 +7,14 @@ import base64
 import binascii
 import hashlib
 import html
+import ipaddress
 import json
 import os
 import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -2036,6 +2038,49 @@ def _decode_base64(value) -> bytes:
         raise ValueError("Invalid file data") from exc
 
 
+class UnsafeRequestTarget(ValueError):
+    """Raised when an outbound request targets a non-public network address."""
+
+
+def _validate_public_request_target(url: str) -> None:
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        raise UnsafeRequestTarget("Request URL must include an HTTP(S) host")
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as exc:
+        raise UnsafeRequestTarget("Request URL has an invalid port") from exc
+    try:
+        addresses = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise UnsafeRequestTarget(f"Could not resolve request host: {parts.hostname}") from exc
+    if not addresses:
+        raise UnsafeRequestTarget(f"Could not resolve request host: {parts.hostname}")
+    for address in addresses:
+        try:
+            ip = ipaddress.ip_address(address[4][0].split("%", 1)[0])
+        except ValueError as exc:
+            raise UnsafeRequestTarget("Request host resolved to an invalid IP address") from exc
+        if not ip.is_global:
+            raise UnsafeRequestTarget(
+                "Request target resolves to a private or reserved address. "
+                "Enable 'Allow private network targets' for trusted local services."
+            )
+
+
+class PublicTargetSession(requests.Session):
+    """Validate the initial URL and every redirect before opening a connection."""
+
+    def __init__(self, allow_private_network: bool = False):
+        super().__init__()
+        self.allow_private_network = allow_private_network
+
+    def send(self, request, **kwargs):
+        if not self.allow_private_network:
+            _validate_public_request_target(request.url)
+        return super().send(request, **kwargs)
+
+
 @app.post("/api/execute")
 def execute():
     payload = request.get_json(silent=True) or {}
@@ -2064,12 +2109,17 @@ def execute():
     follow_redirects = payload.get("followRedirects", True)
     verify_ssl = payload.get("verifySsl", True)
     send_cookies = payload.get("sendCookies", True)
+    allow_private_network = payload.get("allowPrivateNetwork", False)
     if (
         not isinstance(follow_redirects, bool)
         or not isinstance(verify_ssl, bool)
         or not isinstance(send_cookies, bool)
+        or not isinstance(allow_private_network, bool)
     ):
-        return jsonify({"error": "'followRedirects', 'verifySsl' and 'sendCookies' must be true or false"}), 400
+        return jsonify({
+            "error": "'followRedirects', 'verifySsl', 'sendCookies' and "
+            "'allowPrivateNetwork' must be true or false"
+        }), 400
     cookie_scope = payload.get("cookieScopeId")
     timeout_s = timeout_ms / 1000.0
 
@@ -2130,7 +2180,7 @@ def execute():
 
     started = time.perf_counter()
     host = urlsplit(url).hostname or ""
-    session = requests.Session()
+    session = PublicTargetSession(allow_private_network)
     if send_cookies:
         session.cookies = _cookie_jar_for_scope(cookie_scope)
     try:
@@ -2146,6 +2196,8 @@ def execute():
         )
     except requests.exceptions.RequestException as exc:
         return jsonify({"error": f"Request failed: {exc}"}), 502
+    except UnsafeRequestTarget as exc:
+        return jsonify({"error": str(exc)}), 400
     finally:
         # Persist cookies captured during this request (including redirects).
         if send_cookies:
