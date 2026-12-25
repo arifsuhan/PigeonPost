@@ -8,12 +8,17 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const source = fs.readFileSync(path.join(root, "static", "app.js"), "utf8");
 
-function createApp() {
+function createApp(storedValues = {}) {
+  const storage = new Map(Object.entries(storedValues));
   const context = vm.createContext({
     console,
     setTimeout,
     clearTimeout,
     Date,
+    localStorage: {
+      getItem(key) { return storage.get(key) ?? null; },
+      setItem(key, value) { storage.set(key, String(value)); },
+    },
     document: {
       addEventListener() {},
       querySelector() { return null; },
@@ -31,7 +36,7 @@ function createApp() {
       datasetScriptTemplate, isLegacyDatasetScript,
       mergeRuleValues, applyDatasetHeaders, requestDatasetId, runnerDatasetForNode,
       requestSettings, renderRequestDataset, writeRequestDataset,
-      buildRequest, loadRunnerNodes, runnerCaseCount,
+      buildRequest, loadRunnerNodes, runnerCaseCount, loadProxyConfig,
     };
   `, context);
   return context.__mp;
@@ -60,6 +65,16 @@ function sampleRoot() {
 function names(items) {
   return items.map((node) => node.name);
 }
+
+test("proxy config defaults to loopback and migrates an old all-interface default", () => {
+  const defaultApp = createApp();
+  assert.equal(defaultApp.state.proxy.host, "127.0.0.1");
+
+  const oldConfig = JSON.stringify({ host: "0.0.0.0", port: 8080 });
+  const migratedApp = createApp({ "mp-proxy-config": oldConfig });
+  const config = migratedApp.loadProxyConfig();
+  assert.equal(config.host, "127.0.0.1");
+});
 
 test("drag and drop reorders requests before and after a target", () => {
   const { moveTreeNode } = createApp();

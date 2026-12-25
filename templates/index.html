@@ -398,7 +398,7 @@
         <div class="proxy-controls">
           <label class="field">
             <span class="field-label">Listen IP</span>
-            <input id="proxyHost" type="text" value="0.0.0.0" spellcheck="false" autocomplete="off" title="IP address the proxy listens on" />
+            <input id="proxyHost" type="text" value="127.0.0.1" spellcheck="false" autocomplete="off" title="IP address the proxy listens on" />
           </label>
           <label class="field">
             <span class="field-label">Port</span>
@@ -407,7 +407,7 @@
           <button id="proxyToggleBtn" class="btn primary" type="button">Start</button>
           <span id="proxyStatus" class="proxy-status stopped">Stopped</span>
         </div>
-        <p class="hint proxy-hint">Point the client at <code id="proxyClientHint">http://127.0.0.1:8080</code>. The default <code>0.0.0.0</code> listens on all network interfaces and has no login. Use <code>127.0.0.1</code> for local-only capture.</p>
+        <p class="hint proxy-hint">Point the client at <code id="proxyClientHint">http://127.0.0.1:8080</code>. The proxy has no login and listens on this computer only by default. Set Listen IP to <code>0.0.0.0</code> only to accept network clients on a trusted network.</p>
 
         <div class="proxy-options">
           <label class="setting-check"><input id="proxyBreakRequest" type="checkbox" /><span>Pause request</span></label>

@@ -241,7 +241,7 @@ const state = {
   diffManualRight: "",        // pasted text on the right Check Diff side
   proxy: {
     running: false,
-    host: "0.0.0.0",
+    host: "127.0.0.1",
     port: 8080,
     config: null,
     error: "",
@@ -10553,6 +10553,7 @@ function wireTestMatrixTool() {
 /* Proxy capture window                                               */
 /* ------------------------------------------------------------------ */
 const PROXY_CONFIG_KEY = "mp-proxy-config";
+const PROXY_CONFIG_VERSION_KEY = "mp-proxy-config-version";
 const PROXY_POLL_MS = 1000;
 
 function proxyModalOpen() {
@@ -10725,7 +10726,13 @@ function loadProxyConfig() {
     const raw = localStorage.getItem(PROXY_CONFIG_KEY);
     if (!raw) return null;
     const data = JSON.parse(raw);
-    return data && typeof data === "object" ? data : null;
+    if (!data || typeof data !== "object") return null;
+    if (localStorage.getItem(PROXY_CONFIG_VERSION_KEY) !== "2") {
+      if (data.host === "0.0.0.0") data.host = "127.0.0.1";
+      localStorage.setItem(PROXY_CONFIG_KEY, JSON.stringify(data));
+      localStorage.setItem(PROXY_CONFIG_VERSION_KEY, "2");
+    }
+    return data;
   } catch {
     return null;
   }
@@ -10733,7 +10740,7 @@ function loadProxyConfig() {
 
 function proxyFormConfig() {
   return {
-    host: ($("#proxyHost")?.value || "0.0.0.0").trim(),
+    host: ($("#proxyHost")?.value || "127.0.0.1").trim(),
     port: Number($("#proxyPort")?.value),
     mockEnabled: !!$("#proxyMockEnabled")?.checked,
     mockTarget: ($("#proxyMockTarget")?.value || "").trim(),
@@ -10745,6 +10752,7 @@ function proxyFormConfig() {
 function saveProxyConfigFromInputs() {
   try {
     localStorage.setItem(PROXY_CONFIG_KEY, JSON.stringify(proxyFormConfig()));
+    localStorage.setItem(PROXY_CONFIG_VERSION_KEY, "2");
   } catch { /* storage unavailable */ }
 }
 
@@ -10756,7 +10764,7 @@ function applyProxyConfig(config) {
   const mockTarget = $("#proxyMockTarget");
   const breakRequest = $("#proxyBreakRequest");
   const breakResponse = $("#proxyBreakResponse");
-  if (host) host.value = cfg.host || "0.0.0.0";
+  if (host) host.value = cfg.host || "127.0.0.1";
   if (port) port.value = cfg.port || 8080;
   if (mockEnabled) mockEnabled.checked = !!cfg.mockEnabled;
   if (mockTarget) mockTarget.value = cfg.mockTarget || "";
@@ -10768,7 +10776,7 @@ function applyProxyConfig(config) {
 function updateProxyClientHint() {
   const hint = $("#proxyClientHint");
   if (!hint) return;
-  const host = ($("#proxyHost")?.value || "0.0.0.0").trim();
+  const host = ($("#proxyHost")?.value || "127.0.0.1").trim();
   const port = Number($("#proxyPort")?.value) || 8080;
   const shown = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
   const hostPart = shown.includes(":") && !shown.startsWith("[") ? `[${shown}]` : shown;

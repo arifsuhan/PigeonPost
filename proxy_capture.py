@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 DEFAULT_CONFDIR = DATA_DIR / "mitmproxy"
-DEFAULT_HOST = "0.0.0.0"
+DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 MAX_CAPTURES = 1000
 MAX_BODY_BYTES = 2 * 1024 * 1024

@@ -15,7 +15,7 @@ import requests
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app as mp
-from proxy_capture import ProxyManager
+from proxy_capture import ProxyManager, default_config, normalize_config
 
 
 class ThreadingServer(socketserver.ThreadingMixIn, hs.HTTPServer):
@@ -220,6 +220,10 @@ class ProxyRoutesTest(unittest.TestCase):
 
     def _url(self, server, path):
         return f"http://127.0.0.1:{server.server_address[1]}{path}"
+
+    def test_default_proxy_config_is_loopback(self):
+        self.assertEqual(default_config()["host"], "127.0.0.1")
+        self.assertEqual(normalize_config({"host": "0.0.0.0"})["host"], "0.0.0.0")
 
     def test_start_stop_validation_and_ca(self):
         for payload in (
