@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import binascii
 import hashlib
@@ -41,14 +42,6 @@ COOKIES_PATH = DATA_DIR / "cookies.json"
 TOKENS_PATH = DATA_DIR / "tokens.json"
 DATASET_MODES = {"manual", "script", "regex", "rule"}
 DATASET_ROW_LIMIT = 500
-DATASET_SCRIPT_BUILTINS = {
-    "abs": abs, "all": all, "any": any, "bool": bool, "dict": dict,
-    "enumerate": enumerate, "float": float, "int": int, "isinstance": isinstance,
-    "len": len, "list": list, "max": max, "min": min, "range": range,
-    "round": round, "set": set, "sorted": sorted, "str": str, "sum": sum,
-    "tuple": tuple, "zip": zip,
-    "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
-}
 HISTORY_LIMIT = 50
 REPORT_LIMIT = 10
 
@@ -1653,33 +1646,131 @@ def _merge_dataset_field(fields: list[str], rows: list, field: str, values: list
 
 
 def _dataset_script_rows(script, fields: list[str]) -> tuple[list[str], list[dict]]:
-    """Run a Python script. It builds rows with static values or xeger(pattern)."""
+    """Interpret the supported data-only subset of the dataset script template."""
     source = str(script or "")
     if not source.strip():
         raise ValueError("Script is empty")
-
-    def xeger(pattern):
-        return _xeger_value(pattern)
-
-    env = {"__builtins__": DATASET_SCRIPT_BUILTINS, "xeger": xeger, "fields": list(fields)}
+    if len(source) > 65536:
+        raise ValueError("Script is too long (maximum 65536 characters)")
     try:
-        exec(compile(source, "<dataset script>", "exec"), env, env)
-    except Exception as exc:
+        tree = ast.parse(source, filename="<dataset script>", mode="exec")
+    except (SyntaxError, ValueError, RecursionError) as exc:
         raise ValueError(f"Script error: {exc}") from exc
+    if sum(1 for _ in ast.walk(tree)) > 10000:
+        raise ValueError("Script is too complex")
 
-    raw_rows = env.get("rows")
-    if raw_rows is None:
-        raw_rows = env.get("result")
-    if not isinstance(raw_rows, list):
+    def script_error(message):
+        raise ValueError(f"Script error: {message}")
+
+    def parse_row(node):
+        if not isinstance(node, ast.Dict):
+            script_error("rows must contain dictionary objects")
+        row = {}
+        for key_node, value_node in zip(node.keys, node.values):
+            if not isinstance(key_node, ast.Constant) or not isinstance(key_node.value, str):
+                script_error("row keys must be string literals")
+            key = key_node.value
+            if isinstance(value_node, ast.Constant) and isinstance(value_node.value, str):
+                value = value_node.value
+            elif (
+                isinstance(value_node, ast.Call)
+                and isinstance(value_node.func, ast.Name)
+                and value_node.func.id == "xeger"
+                and len(value_node.args) == 1
+                and not value_node.keywords
+                and isinstance(value_node.args[0], ast.Constant)
+                and isinstance(value_node.args[0].value, str)
+            ):
+                value = _xeger_value(value_node.args[0].value)
+            else:
+                script_error('values must be string literals or xeger("pattern")')
+            row[key] = value
+        return row
+
+    row_target = None
+    row_nodes = []
+    row_count = None
+    loop_seen = False
+    for statement in tree.body:
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+            and statement.targets[0].id == "n"
+            and isinstance(statement.value, ast.Constant)
+            and type(statement.value.value) is int
+            and row_count is None
+            and not loop_seen
+        ):
+            row_count = statement.value.value
+            if not 1 <= row_count <= DATASET_ROW_LIMIT:
+                script_error(f"n must be from 1 to {DATASET_ROW_LIMIT}")
+            continue
+
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+            and statement.targets[0].id in {"rows", "result"}
+            and isinstance(statement.value, ast.List)
+            and row_target is None
+            and not loop_seen
+        ):
+            row_target = statement.targets[0].id
+            row_nodes.extend(statement.value.elts)
+            if len(row_nodes) > DATASET_ROW_LIMIT:
+                script_error(f"Script returned more than {DATASET_ROW_LIMIT} rows")
+            continue
+
+        if (
+            isinstance(statement, ast.For)
+            and isinstance(statement.target, ast.Name)
+            and isinstance(statement.iter, ast.Call)
+            and isinstance(statement.iter.func, ast.Name)
+            and statement.iter.func.id == "range"
+            and len(statement.iter.args) == 1
+            and isinstance(statement.iter.args[0], ast.Name)
+            and statement.iter.args[0].id == "n"
+            and not statement.iter.keywords
+            and row_count is not None
+            and row_target is not None
+            and not loop_seen
+        ):
+            loop_seen = True
+            append_nodes = []
+            for body_statement in statement.body:
+                if (
+                    isinstance(body_statement, ast.Expr)
+                    and isinstance(body_statement.value, ast.Call)
+                    and isinstance(body_statement.value.func, ast.Attribute)
+                    and isinstance(body_statement.value.func.value, ast.Name)
+                    and body_statement.value.func.value.id == row_target
+                    and body_statement.value.func.attr == "append"
+                    and len(body_statement.value.args) == 1
+                    and not body_statement.value.keywords
+                ):
+                    append_nodes.append(body_statement.value.args[0])
+                else:
+                    script_error("the loop may only append dictionary rows")
+            if not append_nodes:
+                script_error("the loop must append at least one dictionary row")
+            if row_count * len(append_nodes) + len(row_nodes) > DATASET_ROW_LIMIT:
+                script_error(f"Script returned more than {DATASET_ROW_LIMIT} rows")
+            row_nodes.extend(append_nodes * row_count)
+            continue
+
+        script_error(
+            "only n = <integer>, rows/result = [<dictionary rows>], "
+            "and for i in range(n): rows.append({...}) are supported"
+        )
+
+    if row_target is None:
         raise ValueError("Script must set rows to a list of objects")
-    if len(raw_rows) > DATASET_ROW_LIMIT:
-        raise ValueError(f"Script returned more than {DATASET_ROW_LIMIT} rows")
 
     out_fields = list(fields)
     kept = []
-    for row in raw_rows:
-        if not isinstance(row, dict):
-            continue
+    for row_node in row_nodes:
+        row = parse_row(row_node)
         for key in row:
             name = str(key).strip()
             if name and name not in out_fields:

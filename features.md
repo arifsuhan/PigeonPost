@@ -169,7 +169,7 @@ Open **More → Test data**. A **Test data** tab opens in the open-tabs strip ab
 | Mode | What it does |
 |---|---|
 | Manual | Edit the grid directly. **+ Field** adds a column, **+ Row** adds a record, and ✕ in a field header removes the field. |
-| Script | A Python script fills the fields below the Generate button and loops `n` times (default 1). Each field value is plain text or `xeger("pattern")` for a Python xeger value. The script updates when the fields change until you edit it; press **Fill from fields** to rebuild it. Press **Generate** to run it on the server. |
+| Script | The generated script loops `n` times (default 1) and adds a row of fields. Values may be string literals or `xeger("pattern")` calls. For safety, generation interprets only this data-only subset; arbitrary Python statements and expressions are not executed. The script updates when the fields change until you edit it; press **Fill from fields** to rebuild it. Press **Generate** to run it on the server. |
 | Regex | Enter a Python xeger pattern and a row count. Pick the field name from the dropdown of fields below. **Generate** replaces that field's values on the server with random values that match the pattern; other fields stay. |
 | Rule | Pick a field name, a generator and a row count, then press **Generate**. Other fields stay. If the field name already exists, **Generate** updates its values. Pick **Custom (Python xeger)** to write your own rule with a regex pattern. |
 
