@@ -321,6 +321,45 @@ const SCRIPT_KEYWORDS = new Set([
 ]);
 
 /* Colour a Tests or Pre-request script: comments, strings, keywords and {{variables}}. */
+const MERMAID_KEYWORDS = new Set([
+  "sequenceDiagram", "flowchart", "graph", "classDiagram", "stateDiagram", "stateDiagram-v2",
+  "erDiagram", "gantt", "pie", "journey", "mindmap", "timeline", "gitGraph", "quadrantChart",
+  "requirementDiagram", "C4Context", "architecture-beta", "block-beta", "participant", "actor",
+  "as", "note", "loop", "alt", "else", "opt", "par", "and", "critical", "break", "rect",
+  "activate", "deactivate", "autonumber", "title", "section", "end", "left", "right", "of",
+  "over", "class", "state", "direction", "subgraph", "click", "style", "linkStyle", "classDef",
+]);
+
+/* Colour Mermaid syntax: comments, strings, arrows, keywords, numbers and {{variables}}. */
+function highlightMermaid(text) {
+  const source = String(text ?? "");
+  const token = /(%%[^\n]*)|("(?:\\.|[^"\\])*")|(<<-->>|-->>|->>|-->|->|--x|-x|--\)|-\)|==>|-\.->|---|--|==)|(\{\{[^{}\n]*\}\})|\b([A-Za-z][\w-]*)\b|(\b\d+(?:\.\d+)?\b)/g;
+  let html = "";
+  let last = 0;
+  let match;
+  while ((match = token.exec(source))) {
+    html += esc(source.slice(last, match.index));
+    if (match[1]) {
+      html += `<span class="j-com">${esc(match[1])}</span>`;
+    } else if (match[2]) {
+      html += `<span class="j-str">${highlightVars(match[2])}</span>`;
+    } else if (match[3]) {
+      html += `<span class="j-cmd">${esc(match[3])}</span>`;
+    } else if (match[4]) {
+      html += `<span class="j-var">${esc(match[4])}</span>`;
+    } else if (match[5]) {
+      const word = match[5];
+      html += MERMAID_KEYWORDS.has(word)
+        ? `<span class="j-kw">${esc(word)}</span>`
+        : esc(word);
+    } else if (match[6]) {
+      html += `<span class="j-num">${esc(match[6])}</span>`;
+    }
+    last = match.index + match[0].length;
+  }
+  return html + esc(source.slice(last));
+}
+
 function highlightScript(text) {
   const source = String(text ?? "");
   let html = "";
@@ -3439,6 +3478,16 @@ function syncScriptHighlight(inputId, highlightId, gutterId) {
   highlight.scrollTop = input.scrollTop;
   highlight.scrollLeft = input.scrollLeft;
   syncGutter(gutterId, input.value, input.scrollTop);
+}
+
+function syncTestMatrixHighlight() {
+  const input = $("#testMatrixInput");
+  const highlight = $("#testMatrixHighlight");
+  if (!input || !highlight) return;
+  highlight.innerHTML = highlightMermaid(input.value) || " ";
+  highlight.scrollTop = input.scrollTop;
+  highlight.scrollLeft = input.scrollLeft;
+  syncGutter("#testMatrixGutter", input.value, input.scrollTop);
 }
 
 function syncTestsHighlight() { syncScriptHighlight("#testsInput", "#testsHighlight", "#testsGutter"); }
@@ -8927,6 +8976,15 @@ function buildMermaidSequenceDecisionTable(lines, participants, options = {}) {
   const fixedText = options.fixedText !== undefined ? String(options.fixedText) : "Yes";
   const retryMode = options.retryIncrement !== false && mermaidSequenceHasRetryLoop(lines);
   const attempts = retryMode ? mermaidSequenceRetryAttempts(lines) : 0;
+  const caseMode = options.caseMessage === true;
+  const caseValueOf = (flow) => {
+    const conditions = (flow.decisions || [])
+      .map((decision) => String(decision.condition || "").trim())
+      .filter(Boolean);
+    if (!conditions.length) return "—";
+    if (conditions.length === 1) return conditions[0];
+    return conditions.map((condition, index) => `${index + 1}. ${condition}`).join("\n");
+  };
   const isResponseArrow = (arrow) => /^(?:<<)?--/.test(String(arrow || ""));
   const valueOf = (texts) => {
     if (!texts || !texts.length) return "—";
@@ -8945,11 +9003,13 @@ function buildMermaidSequenceDecisionTable(lines, participants, options = {}) {
     for (const id of others) addColumn(`${titleOf(id)}: IN`, colorFor(id), "value");
     for (const id of [...others].reverse()) addColumn(`${titleOf(id)}: Out`, colorFor(id), "value");
     if (retryMode) addColumn("Retry", null, "retry");
+    if (caseMode) addColumn("Alt and Else Message", null, "value");
     addColumn(`${firstTitle} IN`, colorFor(firstId), "result");
   } else {
     addColumn(firstTitle, colorFor(firstId), "state");
     for (const id of others) addColumn(titleOf(id), colorFor(id), "value");
     if (retryMode) addColumn("Retry", null, "retry");
+    if (caseMode) addColumn("Alt and Else Message", null, "value");
     addColumn("Flow", null, "flow");
   }
   const rows = [];
@@ -8965,10 +9025,15 @@ function buildMermaidSequenceDecisionTable(lines, participants, options = {}) {
         inMap.get(entry.to).push(text);
       }
     }
-    const hasRetry = flow.entries.some((entry) => entry.retry)
-      || /retry|retries/i.test(flow.entries.map((entry) => entry.text || "").join(" "));
+    const retryEntries = flow.entries.some((entry) => entry.retry);
+    const retryDecisions = (flow.decisions || []).filter((decision) => decision.retry);
+    const retrySplit = (flow.decisions || []).some((decision) => decision.retrySplit);
+    const failureBranch = retryDecisions.some((decision) => decision.failureBranch)
+      || flow.entries.some((entry) => entry.retry && MERMAID_RETRY_FAILURE_RE.test(entry.text || ""));
+    const hasRetry = retryEntries && (!retrySplit || failureBranch);
     const inCells = others.map((id) => valueOf(inMap.get(id)));
     const outCells = others.map((id) => valueOf(outMap.get(id)));
+    const caseValue = caseValueOf(flow);
     const baseRows = inOut
       ? [["Start", ...inCells, ...[...others].reverse().map((id) => valueOf(outMap.get(id))), "End"]]
       : [
@@ -8983,6 +9048,7 @@ function buildMermaidSequenceDecisionTable(lines, participants, options = {}) {
       for (const baseRow of baseRows) {
         const row = baseRow.slice();
         if (retryMode) row.splice(row.length - 1, 0, retryValue);
+        if (caseMode) row.splice(row.length - 1, 0, caseValue);
         rows.push(row);
       }
     }
@@ -9017,6 +9083,7 @@ function defaultTestMatrixRuleSettings() {
     editDecision: true,
     retryIncrement: true,
     inOut: false,
+    caseMessage: false,
     columnTitle: "label",
     cellValue: "message",
     fixedText: "Yes",
@@ -9102,6 +9169,24 @@ function parseMermaidSequence(lines) {
 }
 
 /* Sequence flow tree: alt/else blocks hold branches, other blocks stay linear. */
+const MERMAID_RETRY_FAILURE_RE = /retry|timeout|timed out|fail|error|exception|unavailable|refused|reset|abort|cancel/i;
+
+function mermaidSequenceBranchFails(branch) {
+  const hasFailure = (items) => items.some((item) => {
+    if (item.branches) return item.branches.some((child) => MERMAID_RETRY_FAILURE_RE.test(child.condition || "") || hasFailure(child.items));
+    return MERMAID_RETRY_FAILURE_RE.test(item.text || "");
+  });
+  return MERMAID_RETRY_FAILURE_RE.test(branch.condition || "") || hasFailure(branch.items);
+}
+
+function markMermaidSequenceRetrySplits(items) {
+  for (const item of items) {
+    if (!item.branches) continue;
+    item.retryFailureSplit = Boolean(item.retry) && item.branches.some(mermaidSequenceBranchFails);
+    for (const branch of item.branches) markMermaidSequenceRetrySplits(branch.items);
+  }
+}
+
 function parseMermaidSequenceFlowTree(lines) {
   const rootItems = [];
   const stack = [{ items: rootItems, block: null, retry: false }];
@@ -9113,7 +9198,7 @@ function parseMermaidSequenceFlowTree(lines) {
     if (m) {
       blockSeq += 1;
       const condition = mermaidCleanText(m[1] || "alt") || "alt";
-      const block = { id: blockSeq, label: condition, branches: [{ condition, items: [] }] };
+      const block = { id: blockSeq, label: condition, branches: [{ condition, items: [] }], retry: stack[stack.length - 1].retry };
       stack[stack.length - 1].items.push(block);
       stack.push({ items: block.branches[0].items, block, retry: stack[stack.length - 1].retry });
       continue;
@@ -9143,6 +9228,7 @@ function parseMermaidSequenceFlowTree(lines) {
       stack[stack.length - 1].items.push(entry);
     }
   }
+  markMermaidSequenceRetrySplits(rootItems);
   return rootItems;
 }
 
@@ -9159,6 +9245,9 @@ function collectMermaidSequenceFlows(items, entries, conditions, out, limit, dec
           label: item.label || "Alt",
           condition: branch.condition || "",
           at: entries.length,
+          retry: Boolean(item.retry),
+          retrySplit: Boolean(item.retryFailureSplit),
+          failureBranch: mermaidSequenceBranchFails(branch),
         }];
         collectMermaidSequenceFlows(branch.items.concat(rest), entries, nextConditions, out, limit, nextDecisions);
       }
@@ -9626,6 +9715,12 @@ function addDecisionRow() {
   table.rows.push(table.columns.map(() => ""));
   state.testMatrix.decisionSelection = { row: table.rows.length - 1, col: -1 };
   renderMermaidTables(state.testMatrix.tables, true);
+  const host = $("#testMatrixTable");
+  const rows = host ? host.querySelectorAll("tbody tr") : [];
+  const lastRow = rows[rows.length - 1];
+  if (lastRow && typeof lastRow.scrollIntoView === "function") {
+    lastRow.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
 }
 
 function addDecisionColumn() {
@@ -10218,6 +10313,7 @@ function loadSavedTestMatrix(id) {
   state.testMatrix.source = saved.source;
   state.testMatrix.renderedSource = "";
   if (input) input.value = saved.source;
+  syncTestMatrixHighlight();
   const nameInput = $("#testMatrixName");
   if (nameInput) nameInput.value = saved.name;
   renderTestMatrixSelect();
@@ -10233,6 +10329,7 @@ function loadDefaultTestMatrix() {
   state.testMatrix.source = MERMAID_DEFAULT_SOURCE;
   state.testMatrix.renderedSource = "";
   if (input) input.value = MERMAID_DEFAULT_SOURCE;
+  syncTestMatrixHighlight();
   if (nameInput) nameInput.value = "";
   renderTestMatrixSelect();
   renderMermaidDiagram();
@@ -10250,6 +10347,7 @@ function openTestMatrix() {
   const input = $("#testMatrixInput");
   if (input) input.value = state.testMatrix.source || MERMAID_DEFAULT_SOURCE;
   state.testMatrix.source = input ? input.value : MERMAID_DEFAULT_SOURCE;
+  syncTestMatrixHighlight();
   syncTestMatrixTools();
   renderTestMatrixView();
   renderMermaidDiagram();
@@ -10337,6 +10435,7 @@ function wireTestMatrixTool() {
   syncTestMatrixRulesPanel();
   const input = $("#testMatrixInput");
   if (input) input.value = state.testMatrix.source;
+  syncTestMatrixHighlight();
 
   syncMermaidPaneVisibility();
   syncTestMatrixTools();
@@ -10440,12 +10539,14 @@ function wireTestMatrixTool() {
   }, { passive: false });
   input?.addEventListener("input", (event) => {
     state.testMatrix.source = event.target.value;
+    syncTestMatrixHighlight();
     clearTimeout(mermaidRenderTimer);
     mermaidRenderTimer = setTimeout(() => {
       renderMermaidDiagram();
       refreshTestMatrixTable();
     }, 300);
   });
+  input?.addEventListener("scroll", syncTestMatrixHighlight);
 }
 
 /* ------------------------------------------------------------------ */

@@ -870,7 +870,11 @@
       <div id="testMatrixBody" class="matrix-diagram-body side">
         <label id="testMatrixSourceWrap" class="field matrix-diagram-source">
           <span class="field-label">Mermaid syntax</span>
-          <textarea id="testMatrixInput" class="code" spellcheck="false" autocomplete="off"></textarea>
+          <div class="code-wrap matrix-source-editor">
+            <div id="testMatrixGutter" class="line-gutter" aria-hidden="true"></div>
+            <pre id="testMatrixHighlight" class="code-highlight" aria-hidden="true"></pre>
+            <textarea id="testMatrixInput" class="code" spellcheck="false" autocomplete="off"></textarea>
+          </div>
         </label>
         <div id="testMatrixSplitter" class="matrix-diagram-splitter" role="separator" title="Drag to resize the Diagram and Render panes" aria-label="Resize the Diagram and Render panes"></div>
         <div id="testMatrixPreviewWrap" class="matrix-diagram-preview-wrap">
@@ -908,6 +912,7 @@
           <label><input type="checkbox" data-rule="editDecision" checked /> Edit</label>
           <label><input type="checkbox" data-rule="retryIncrement" checked /> With Loop</label>
           <label><input type="checkbox" data-rule="inOut" /> IN_OUT</label>
+          <label><input type="checkbox" data-rule="caseMessage" /> Case</label>
           <label class="matrix-rule-select">Column title
             <select data-rule="columnTitle" aria-label="Decision table column title">
               <option value="both">Participant, label</option>

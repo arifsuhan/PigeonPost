@@ -1247,7 +1247,8 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .matrix-diagram-splitter:hover::after,
 .matrix-diagram-splitter.dragging::after { background: var(--accent); }
 .matrix-diagram-source { display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
-.matrix-diagram-source textarea.code { flex: 1 1 auto; min-height: 160px; resize: none; }
+.matrix-diagram-source .matrix-source-editor { flex: 1 1 auto; min-height: 160px; }
+.matrix-diagram-source textarea.code { min-height: 0; resize: none; }
 .matrix-diagram-body.bottom .matrix-diagram-source textarea.code { height: 100%; }
 .matrix-diagram-preview-wrap { position: relative; display: flex; flex-direction: column; gap: 6px; min-height: 0; min-width: 0; }
 .matrix-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -1393,7 +1394,7 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 10px 12px 24px;
   background: var(--panel-2);
   display: flex;
   flex-direction: column;
