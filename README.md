@@ -66,14 +66,13 @@ Expected output:
 
 ```
  * Running on http://127.0.0.1:5000
- * Debug mode: on
 ```
 
 Open **http://127.0.0.1:5000** in your browser.
 
 Stop the server with `Ctrl+C`.
 
-> The dev server uses `debug=True` (auto-reload). Do not expose it to untrusted networks or use it as a production server.
+> The development server runs without Flask's interactive debugger. Do not expose it to untrusted networks or use it as a production server.
 
 ---
 
