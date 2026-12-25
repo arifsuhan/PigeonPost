@@ -10,18 +10,22 @@ const source = fs.readFileSync(path.join(root, "static", "app.js"), "utf8");
 
 function createApp(storedValues = {}) {
   const storage = new Map(Object.entries(storedValues));
+  const proxyCaptureCount = { textContent: "" };
   const context = vm.createContext({
     console,
     setTimeout,
     clearTimeout,
     Date,
+    proxyCaptureCount,
     localStorage: {
       getItem(key) { return storage.get(key) ?? null; },
       setItem(key, value) { storage.set(key, String(value)); },
     },
     document: {
       addEventListener() {},
-      querySelector() { return null; },
+      querySelector(selector) {
+        return selector === "#proxyCaptureCount" ? proxyCaptureCount : null;
+      },
       querySelectorAll() { return []; },
     },
   });
@@ -37,6 +41,7 @@ function createApp(storedValues = {}) {
       mergeRuleValues, applyDatasetHeaders, requestDatasetId, runnerDatasetForNode,
       requestSettings, renderRequestDataset, writeRequestDataset,
       buildRequest, loadRunnerNodes, runnerCaseCount, loadProxyConfig,
+      applyProxyStatus, updateProxyButtons, proxyCaptureCount,
     };
   `, context);
   return context.__mp;
@@ -74,6 +79,20 @@ test("proxy config defaults to loopback and migrates an old all-interface defaul
   const migratedApp = createApp({ "mp-proxy-config": oldConfig });
   const config = migratedApp.loadProxyConfig();
   assert.equal(config.host, "127.0.0.1");
+});
+
+test("proxy capture count reports when older calls were discarded", () => {
+  const { state, applyProxyStatus, updateProxyButtons, proxyCaptureCount } = createApp();
+  applyProxyStatus({
+    running: true,
+    captures: Array.from({ length: 1000 }, (_, id) => ({ id: String(id) })),
+    pending: [],
+    captureLimit: 1000,
+    droppedCaptures: 12,
+  });
+  updateProxyButtons();
+
+  assert.match(proxyCaptureCount.textContent, /12 older captures dropped \(newest 1,000 kept\)/);
 });
 
 test("drag and drop reorders requests before and after a target", () => {

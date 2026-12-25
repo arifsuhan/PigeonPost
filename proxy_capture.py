@@ -415,6 +415,7 @@ class ProxyManager:
         self._lock = threading.RLock()
         self._config = default_config()
         self._captures: dict[str, dict] = {}
+        self._dropped_captures = 0
         self._pending: dict[str, dict] = {}
         self._timers: dict[str, threading.Timer] = {}
         # Flow objects are only touched on the proxy event loop.
@@ -547,6 +548,7 @@ class ProxyManager:
             self._cancel_timers_locked()
             self._pending.clear()
             self._captures.clear()
+            self._dropped_captures = 0
             self._flows.clear()
             self._flow_ids.clear()
             return self._status_locked()
@@ -661,6 +663,7 @@ class ProxyManager:
             if victim is None:
                 return
             self._captures.pop(victim, None)
+            self._dropped_captures += 1
 
     def _handle_request(self, flow):
         with self._lock:
@@ -956,6 +959,8 @@ class ProxyManager:
             "pendingCount": len(self._pending),
             "pending": [copy.deepcopy(item) for item in self._pending.values()],
             "captures": [self._summary(capture) for capture in self._captures.values()],
+            "captureLimit": MAX_CAPTURES,
+            "droppedCaptures": self._dropped_captures,
             "caReady": ca_path.exists(),
             "caUrl": "/api/proxy/ca",
         }
@@ -980,6 +985,7 @@ class ProxyManager:
             if self._pending:
                 raise ProxyError("Resolve waiting breakpoints first.", 409)
             self._captures.clear()
+            self._dropped_captures = 0
             return self._status_locked()
 
     def _schedule_breakpoint(self, cid: str, action: str, edits: dict | None = None) -> dict:

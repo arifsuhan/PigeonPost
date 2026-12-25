@@ -247,6 +247,8 @@ const state = {
     error: "",
     caReady: false,
     captures: [],
+    captureLimit: 1000,
+    droppedCaptures: 0,
     selected: new Set(),
     pending: [],
     knownPending: new Set(),
@@ -10814,6 +10816,8 @@ function applyProxyStatus(status, { notify = true } = {}) {
   p.port = status.port || p.port;
   p.caReady = !!status.caReady;
   p.error = status.error || "";
+  p.captureLimit = Number(status.captureLimit) || p.captureLimit;
+  p.droppedCaptures = Number(status.droppedCaptures) || 0;
   if (status.config) p.config = status.config;
   p.captures = Array.isArray(status.captures) ? status.captures : [];
   const pending = Array.isArray(status.pending) ? status.pending : [];
@@ -10855,9 +10859,13 @@ function updateProxyButtons() {
   const filtering = proxyFiltersActive();
   const count = $("#proxyCaptureCount");
   if (count) {
-    count.textContent = p.captures.length
+    const visibleCount = p.captures.length
       ? `${filtering ? `${filtered.length} of ${p.captures.length}` : p.captures.length} captured · ${p.selected.size} selected`
       : "0";
+    const droppedCount = p.droppedCaptures
+      ? ` · ${p.droppedCaptures.toLocaleString()} older capture${p.droppedCaptures === 1 ? "" : "s"} dropped (newest ${p.captureLimit.toLocaleString()} kept)`
+      : "";
+    count.textContent = `${visibleCount}${droppedCount}`;
   }
   const allSelected = filtered.length > 0 && filtered.every((item) => p.selected.has(item.id));
   const selectAll = $("#proxySelectAllBtn");

@@ -15,7 +15,7 @@ import requests
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import app as mp
-from proxy_capture import ProxyManager, default_config, normalize_config
+from proxy_capture import MAX_CAPTURES, ProxyManager, default_config, normalize_config
 
 
 class ThreadingServer(socketserver.ThreadingMixIn, hs.HTTPServer):
@@ -223,6 +223,18 @@ class ProxyRoutesTest(unittest.TestCase):
 
     def test_default_proxy_config_is_loopback(self):
         self.assertEqual(default_config()["host"], "127.0.0.1")
+
+    def test_status_counts_evicted_captures_and_clear_resets_count(self):
+        with self.manager._lock:
+            self.manager._captures = {
+                str(index): {"id": str(index)} for index in range(MAX_CAPTURES)
+            }
+            self.manager._trim_captures_locked()
+
+        self.assertEqual(self.manager.status()["droppedCaptures"], 1)
+        cleared = self.manager.clear_captures()
+        self.assertEqual(cleared["droppedCaptures"], 0)
+        self.assertEqual(cleared["captures"], [])
         self.assertEqual(normalize_config({"host": "0.0.0.0"})["host"], "0.0.0.0")
 
     def test_start_stop_validation_and_ca(self):
