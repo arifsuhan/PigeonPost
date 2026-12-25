@@ -11815,6 +11815,7 @@ async function connectSettingsProvider(provider) {
         baseUrl: cfg.baseUrl,
         apiKey: cfg.apiKey || "",
         model: cfg.model || "",
+        allowPrivateNetwork: privateNetworkTargetsAllowed(),
       }),
     });
     cfg.connected = true;
@@ -12077,6 +12078,7 @@ async function sendChat() {
         apiKey: picked.apiKey || "",
         messages,
         timeoutSeconds: 300,
+        allowPrivateNetwork: privateNetworkTargetsAllowed(),
       }),
     });
     assistant.content = data.text || "(empty reply)";

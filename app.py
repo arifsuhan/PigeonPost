@@ -2355,11 +2355,29 @@ LLM_PROVIDER_DEFAULTS = {
 }
 
 
-def _llm_base_url(value, default):
+def _llm_base_url(value, default, *, require_https=False):
     url = str(value or default).strip().rstrip("/")
-    if not url.startswith(("http://", "https://")):
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
         raise ValueError("Base URL must start with http:// or https://")
+    if require_https and parts.scheme != "https":
+        raise ValueError("Cloud provider base URLs must use HTTPS")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("Base URL must not contain credentials")
+    if parts.query or parts.fragment:
+        raise ValueError("Base URL must not contain a query or fragment")
+    try:
+        parts.port
+    except ValueError as exc:
+        raise ValueError("Base URL has an invalid port") from exc
     return url
+
+
+def _llm_private_network_allowed(payload):
+    value = payload.get("allowPrivateNetwork", False)
+    if not isinstance(value, bool):
+        raise ValueError("'allowPrivateNetwork' must be true or false")
+    return value
 
 
 def _llm_host_port(base_url, default_port):
@@ -2410,8 +2428,8 @@ def _llm_models(payload):
         api_key = str(payload.get("apiKey") or "").strip()
         if not api_key:
             raise ValueError("Claude API key is required")
-        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["claude"])
-        response = requests.get(
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["claude"], require_https=True)
+        response = PublicTargetSession(_llm_private_network_allowed(payload)).get(
             base + "/v1/models",
             headers={"x-api-key": api_key, "anthropic-version": "2023-06-01"},
             timeout=10,
@@ -2423,8 +2441,10 @@ def _llm_models(payload):
         api_key = str(payload.get("apiKey") or "").strip()
         if not api_key:
             raise ValueError("Gemini API key is required")
-        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["gemini"])
-        response = requests.get(base + "/v1beta/models", params={"key": api_key}, timeout=10)
+        base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["gemini"], require_https=True)
+        response = PublicTargetSession(_llm_private_network_allowed(payload)).get(
+            base + "/v1beta/models", params={"key": api_key}, timeout=10
+        )
         response.raise_for_status()
         data = response.json() or {}
         models = []
@@ -2500,7 +2520,7 @@ def _llm_llamacpp_chat(base, model, messages, timeout):
     return str(message.get("content") or "")
 
 
-def _llm_claude_chat(base, api_key, model, messages, timeout):
+def _llm_claude_chat(base, api_key, model, messages, timeout, allow_private_network=False):
     if not api_key:
         raise ValueError("Claude API key is required")
     system_parts = [str(item.get("content") or "") for item in messages if item.get("role") == "system"]
@@ -2512,7 +2532,7 @@ def _llm_claude_chat(base, api_key, model, messages, timeout):
     body = {"model": model or "claude-sonnet-4-5", "max_tokens": 2048, "messages": conversation}
     if system_parts:
         body["system"] = "\n\n".join(system_parts)
-    response = requests.post(
+    response = PublicTargetSession(allow_private_network).post(
         base + "/v1/messages",
         headers={
             "x-api-key": api_key,
@@ -2528,7 +2548,7 @@ def _llm_claude_chat(base, api_key, model, messages, timeout):
     return "".join(str(block.get("text") or "") for block in blocks if isinstance(block, dict) and block.get("type") == "text")
 
 
-def _llm_gemini_chat(base, api_key, model, messages, timeout):
+def _llm_gemini_chat(base, api_key, model, messages, timeout, allow_private_network=False):
     if not api_key:
         raise ValueError("Gemini API key is required")
     system_parts = []
@@ -2547,7 +2567,7 @@ def _llm_gemini_chat(base, api_key, model, messages, timeout):
     if system_parts:
         body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
     model_name = quote(model or "gemini-2.5-flash", safe="")
-    response = requests.post(
+    response = PublicTargetSession(allow_private_network).post(
         f"{base}/v1beta/models/{model_name}:generateContent",
         params={"key": api_key},
         json=body,
@@ -2587,6 +2607,7 @@ def llm_chat():
         timeout = 180
     timeout = max(5.0, min(timeout, 600.0))
     try:
+        allow_private_network = _llm_private_network_allowed(payload)
         if provider == "ollama":
             if not model:
                 return jsonify({"error": "Pick an Ollama model first"}), 400
@@ -2596,11 +2617,11 @@ def llm_chat():
             base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["llamacpp"])
             text = _llm_llamacpp_chat(base, model, messages, timeout)
         elif provider == "claude":
-            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["claude"])
-            text = _llm_claude_chat(base, api_key, model, messages, timeout)
+            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["claude"], require_https=True)
+            text = _llm_claude_chat(base, api_key, model, messages, timeout, allow_private_network)
         elif provider == "gemini":
-            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["gemini"])
-            text = _llm_gemini_chat(base, api_key, model, messages, timeout)
+            base = _llm_base_url(payload.get("baseUrl"), LLM_PROVIDER_DEFAULTS["gemini"], require_https=True)
+            text = _llm_gemini_chat(base, api_key, model, messages, timeout, allow_private_network)
         else:
             return jsonify({"error": "Unknown LLM provider"}), 400
     except ValueError as exc:
