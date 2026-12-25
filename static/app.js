@@ -7,14 +7,19 @@ const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const HISTORY_LIMIT = 50;
 const REPORT_LIMIT = 10;
 const MERMAID_DEFAULT_SOURCE = [
-  "flowchart LR",
-  "  A[Open collection] --> B[Send request]",
-  "  B --> C{Status 200?}",
-  "  C -- Yes --> D[Save example]",
-  "  C -- No --> E[Fix request]",
+  "sequenceDiagram",
+  "    participant C as Client",
+  "    participant API as API Gateway",
+  "    participant DB as Database",
+  "",
+  "    C->>+API: GET /users/123",
+  "    API->>+DB: SELECT * FROM users WHERE id = 123",
+  "    DB-->>-API: User record (JSON)",
+  "    API-->>-C: 200 OK (User payload)",
 ].join("\n");
 const TEST_MATRIX_LAYOUT_KEY = "mp-testmatrix-layout";
 const TEST_MATRIX_SAVED_KEY = "mp-testmatrix-saved";
+const TEST_MATRIX_RULES_KEY = "mp-testmatrix-rules";
 const SETTINGS_KEY = "mp-settings";
 const SETTINGS_FEATURE_DEFS = [
   { id: "run", label: "Run collection", selectors: ["#runCollectionBtn", "#moreRunBtn"] },
@@ -189,6 +194,8 @@ const state = {
     savedId: null,
     tableMode: "matrix", // "matrix" | "decision"
     tables: [],
+    decisionSelection: null,
+    ruleSettings: defaultTestMatrixRuleSettings(),
     zoom: 1,
     animate: false,
   },
@@ -8679,40 +8686,375 @@ function parseMermaidSequenceEntries(lines) {
   return { participants, entries, notes };
 }
 
-function buildMermaidDecisionTable(source) {
-  const lines = mermaidSourceLines(source);
-  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
-  if (!/^sequencediagram\b/.test(first.toLowerCase())) return [];
-  const { participants } = parseMermaidSequenceEntries(lines);
-  const ids = [...participants.keys()];
-  if (!ids.length) return [];
-  const flows = [];
-  collectMermaidSequenceFlows(parseMermaidSequenceFlowTree(lines), [], [], flows, 500);
-  if (!flows.length) return [];
+function buildMermaidFlowDecisionTable(lines, options = {}) {
+  const { nodes, edges } = parseMermaidFlowData(lines);
+  return buildFlowDecisionTable(nodes, edges, options);
+}
+
+function buildFlowDecisionTable(nodes, edges, options = {}) {
+  if (!nodes.size) return [];
+  const outgoing = new Map();
+  const incoming = new Map();
+  for (const id of nodes.keys()) {
+    outgoing.set(id, []);
+    incoming.set(id, 0);
+  }
+  for (const [from, to, label] of edges) {
+    if (!outgoing.has(from) || !outgoing.has(to)) continue;
+    outgoing.get(from).push({ from, to, label });
+    incoming.set(to, incoming.get(to) + 1);
+  }
   const labelOf = (id) => {
-    const participant = participants.get(id);
-    return participant && participant.label ? participant.label : id;
+    const node = nodes.get(id);
+    return node && node.label ? node.label : id;
   };
-  const columns = ["Case", ...ids.map(labelOf)];
-  const colors = mermaidParticipantColors(participants);
-  const rows = flows.map((flow) => {
-    const caseName = flow.conditions.length ? flow.conditions.join(" / ") : "Default";
-    const cells = ids.map((id) => {
-      const sent = flow.entries
-        .filter((entry) => entry.from === id)
-        .map((entry) => (entry.text ? entry.text : `→ ${labelOf(entry.to)}`));
-      return sent.length ? sent.join("\n") : "—";
+  const resultOf = (id) => {
+    const node = nodes.get(id);
+    return node && (node.resultLabel || node.label) ? (node.resultLabel || node.label) : id;
+  };
+  const decisionIds = [...nodes.keys()].filter((id) => {
+    const outs = outgoing.get(id) || [];
+    if (!outs.length) return false;
+    const targets = new Set(outs.map((edge) => edge.to));
+    if (targets.size > 1) return true;
+    return nodes.get(id).shape === "Decision";
+  });
+  const decisionSet = new Set(decisionIds);
+  const starts = [...nodes.keys()].filter((id) => (incoming.get(id) || 0) === 0);
+  const roots = starts.length ? starts : [[...nodes.keys()][0]];
+  const paths = [];
+  const walk = (id, steps, onPath) => {
+    if (paths.length >= 500) return;
+    const outs = outgoing.get(id) || [];
+    if (!outs.length) {
+      if (steps.length) paths.push(steps);
+      return;
+    }
+    for (const edge of outs) {
+      if (paths.length >= 500) return;
+      const nextSteps = [...steps, edge];
+      if (onPath.has(edge.to)) {
+        paths.push(nextSteps);
+        continue;
+      }
+      const nextPath = new Set(onPath);
+      nextPath.add(edge.to);
+      walk(edge.to, nextSteps, nextPath);
+    }
+  };
+  for (const root of roots) {
+    if (paths.length >= 500) break;
+    walk(root, [], new Set([root]));
+  }
+  if (!paths.length) return [];
+  const branchText = (edge) => mermaidCleanText(edge.label || "") || resultOf(edge.to);
+  const used = new Set();
+  for (const steps of paths) {
+    for (const edge of steps) {
+      used.add(edge.from);
+      used.add(edge.to);
+    }
+  }
+  const stepIds = [...nodes.keys()].filter((id) => used.has(id) && (outgoing.get(id) || []).length > 0);
+  const retryMode = Boolean(options.retryIncrement && Number(options.retryAttempts) > 0);
+  const attempts = retryMode ? Math.min(Math.max(Math.round(Number(options.retryAttempts)), 1), 10) : 0;
+  const cellMode = options.cellValue === "message" ? "message" : "fixed";
+  const fixedText = options.fixedText !== undefined ? String(options.fixedText) : "Yes";
+  const stepValue = (id) => {
+    if (cellMode === "message") {
+      const node = nodes.get(id);
+      return node && (node.resultLabel || node.label) ? (node.resultLabel || node.label) : id;
+    }
+    return fixedText;
+  };
+  const rows = [];
+  for (const steps of paths) {
+    const pathNodes = [steps[0].from, ...steps.map((edge) => edge.to)];
+    const cells = stepIds.map((id) => {
+      if (decisionSet.has(id)) {
+        const step = steps.find((edge) => edge.from === id);
+        return step ? branchText(step) : "—";
+      }
+      return pathNodes.includes(id) ? stepValue(id) : "—";
     });
-    return [caseName, ...cells];
+    const baseRow = [...cells, resultOf(pathNodes[pathNodes.length - 1])];
+    if (!retryMode) {
+      rows.push(baseRow);
+      continue;
+    }
+    const inRetry = pathNodes.some((id) => nodes.get(id)?.retry);
+    rows.push(["—", ...baseRow]);
+    if (inRetry) {
+      for (let i = 1; i <= attempts; i += 1) rows.push([String(i), ...baseRow]);
+    }
+  }
+  const columns = [...(retryMode ? ["Retry"] : []), ...stepIds.map(labelOf), "Result"];
+  const resultColumn = columns.length - 1;
+  const retryColumn = retryMode ? 0 : -1;
+  const decisionColumns = stepIds
+    .map((id, index) => (decisionSet.has(id) ? index + (retryMode ? 1 : 0) : -1))
+    .filter((index) => index >= 0);
+  const headerColors = columns.map((_, index) => {
+    const stepIndex = index - (retryMode ? 1 : 0);
+    if (stepIndex < 0 || stepIndex >= stepIds.length) return null;
+    const node = nodes.get(stepIds[stepIndex]);
+    return node && node.color ? node.color : MERMAID_ID_PALETTE[stepIndex % MERMAID_ID_PALETTE.length];
   });
   return [{
     title: "Decision Table",
     columns,
     rows,
-    headerColors: columns.map((label) => colors[label]),
-    colors,
+    retryColumn,
+    resultColumn,
+    decisionColumns,
+    headerColors,
+  }];
+}
+
+function mermaidSequenceFlowData(lines, participants, options = {}) {
+  const flows = [];
+  collectMermaidSequenceFlows(parseMermaidSequenceFlowTree(lines), [], [], flows, 500);
+  const nodes = new Map();
+  const edges = [];
+  const edgeKeys = new Set();
+  const addEdge = (from, to, label) => {
+    if (!from || !to) return;
+    const key = `${from}\u0000${to}\u0000${label || ""}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    edges.push([from, to, label || ""]);
+  };
+  const labelOf = (id) => {
+    const participant = participants.get(id);
+    return participant && participant.label ? participant.label : id;
+  };
+  const colors = mermaidParticipantColors(participants);
+  const entryIds = new Map();
+  let entrySeq = 0;
+  const titleMode = options.columnTitle || "both";
+  const entryNode = (entry) => {
+    if (entryIds.has(entry)) return entryIds.get(entry);
+    entrySeq += 1;
+    const id = `step${entrySeq}`;
+    entryIds.set(entry, id);
+    const fromLabel = labelOf(entry.from);
+    const toLabel = labelOf(entry.to);
+    const resultLabel = entry.text ? entry.text : `${fromLabel} → ${toLabel}`;
+    let label = resultLabel;
+    if (entry.text && titleMode === "both") label = `${fromLabel}: ${entry.text}`;
+    else if (entry.text && titleMode === "participant") label = fromLabel;
+    nodes.set(id, {
+      id,
+      label,
+      resultLabel,
+      shape: "Default",
+      retry: Boolean(entry.retry),
+      color: colors[entry.from] || null,
+    });
+    return id;
+  };
+  const altIds = new Map();
+  const decisionNode = (decision) => {
+    const id = `alt${decision.blockId}`;
+    if (!nodes.has(id)) {
+      altIds.set(decision.blockId, id);
+      const label = altIds.size === 1 ? "Alt" : `Alt ${altIds.size}`;
+      nodes.set(id, { id, label, shape: "Decision" });
+    }
+    return id;
+  };
+  for (const flow of flows) {
+    const decisions = flow.decisions || [];
+    let prev = null;
+    let pendingLabel = "";
+    let dIndex = 0;
+    for (let i = 0; i < flow.entries.length; i += 1) {
+      while (dIndex < decisions.length && decisions[dIndex].at <= i) {
+        const decision = decisions[dIndex];
+        dIndex += 1;
+        const id = decisionNode(decision);
+        if (prev) addEdge(prev, id, pendingLabel);
+        prev = id;
+        pendingLabel = decision.condition || "";
+      }
+      const id = entryNode(flow.entries[i]);
+      if (prev) addEdge(prev, id, pendingLabel);
+      prev = id;
+      pendingLabel = "";
+    }
+    while (dIndex < decisions.length) {
+      const decision = decisions[dIndex];
+      dIndex += 1;
+      const id = decisionNode(decision);
+      if (prev) addEdge(prev, id, pendingLabel);
+      prev = id;
+      pendingLabel = decision.condition || "";
+    }
+  }
+  return { nodes, edges };
+}
+
+function mermaidSequenceHasRetryLoop(lines) {
+  return lines.some((raw) => {
+    const line = raw.trim();
+    return /^loop\b/i.test(line) && /retry|retries/i.test(line);
+  });
+}
+
+function buildMermaidSequenceDecisionTable(lines, participants, options = {}) {
+  const flows = [];
+  collectMermaidSequenceFlows(parseMermaidSequenceFlowTree(lines), [], [], flows, 500);
+  if (!flows.length) return [];
+  const ids = [...participants.keys()];
+  if (!ids.length) return [];
+  const labelOf = (id) => {
+    const participant = participants.get(id);
+    return participant && participant.label ? participant.label : id;
+  };
+  const titleOf = (id) => {
+    const label = labelOf(id);
+    if (options.columnTitle === "participant") return id;
+    if (options.columnTitle === "both") return label === id ? label : `${label} (${id})`;
+    return label;
+  };
+  const colors = mermaidParticipantColors(participants);
+  const colorFor = (id) => colors[id] || colors[labelOf(id)] || null;
+  const firstId = ids[0];
+  const others = ids.slice(1);
+  const firstTitle = titleOf(firstId);
+  const inOut = options.inOut === true;
+  const cellMode = options.cellValue === "message" ? "message" : "fixed";
+  const fixedText = options.fixedText !== undefined ? String(options.fixedText) : "Yes";
+  const retryMode = options.retryIncrement !== false && mermaidSequenceHasRetryLoop(lines);
+  const attempts = retryMode ? mermaidSequenceRetryAttempts(lines) : 0;
+  const isResponseArrow = (arrow) => /^(?:<<)?--/.test(String(arrow || ""));
+  const valueOf = (texts) => {
+    if (!texts || !texts.length) return "—";
+    return cellMode === "message" ? texts.join("\n") : fixedText;
+  };
+  const columns = [];
+  const headerColors = [];
+  const columnRoles = [];
+  const addColumn = (title, color, role) => {
+    columns.push(title);
+    headerColors.push(color || null);
+    columnRoles.push(role);
+  };
+  if (inOut) {
+    addColumn(firstTitle, colorFor(firstId), "state");
+    for (const id of others) addColumn(`${titleOf(id)}: IN`, colorFor(id), "value");
+    for (const id of [...others].reverse()) addColumn(`${titleOf(id)}: Out`, colorFor(id), "value");
+    if (retryMode) addColumn("Retry", null, "retry");
+    addColumn(`${firstTitle} IN`, colorFor(firstId), "result");
+  } else {
+    addColumn(firstTitle, colorFor(firstId), "state");
+    for (const id of others) addColumn(titleOf(id), colorFor(id), "value");
+    if (retryMode) addColumn("Retry", null, "retry");
+    addColumn("Flow", null, "flow");
+  }
+  const rows = [];
+  flows.forEach((flow, flowIndex) => {
+    const flowId = `F${flowIndex + 1}`;
+    const inMap = new Map(others.map((id) => [id, []]));
+    const outMap = new Map(others.map((id) => [id, []]));
+    for (const entry of flow.entries) {
+      const text = entry.text ? entry.text : `${labelOf(entry.from)} → ${labelOf(entry.to)}`;
+      if (isResponseArrow(entry.arrow)) {
+        if (outMap.has(entry.from)) outMap.get(entry.from).push(text);
+      } else if (inMap.has(entry.to)) {
+        inMap.get(entry.to).push(text);
+      }
+    }
+    const hasRetry = flow.entries.some((entry) => entry.retry)
+      || /retry|retries/i.test(flow.entries.map((entry) => entry.text || "").join(" "));
+    const inCells = others.map((id) => valueOf(inMap.get(id)));
+    const outCells = others.map((id) => valueOf(outMap.get(id)));
+    const baseRows = inOut
+      ? [["Start", ...inCells, ...[...others].reverse().map((id) => valueOf(outMap.get(id))), "End"]]
+      : [
+        ["Start", ...inCells, flowId],
+        [`${flowId} Completed`, ...outCells, `${flowId} return`],
+      ];
+    const retryValues = ["—"];
+    if (retryMode && hasRetry) {
+      for (let i = 1; i <= attempts; i += 1) retryValues.push(String(i));
+    }
+    for (const retryValue of retryValues) {
+      for (const baseRow of baseRows) {
+        const row = baseRow.slice();
+        if (retryMode) row.splice(row.length - 1, 0, retryValue);
+        rows.push(row);
+      }
+    }
+  });
+  return [{
+    title: "Decision Table",
+    columns,
+    rows,
+    retryColumn: retryMode ? columns.indexOf("Retry") : -1,
+    resultColumn: columns.length - 1,
+    decisionColumns: [],
+    headerColors,
+    columnRoles,
     multiline: true,
   }];
+}
+
+function buildMermaidDecisionTable(source, settings) {
+  const options = { ...defaultTestMatrixRuleSettings(), ...(settings || {}) };
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  const type = first.toLowerCase();
+  if (/^(flowchart|graph)\b/.test(type)) return buildMermaidFlowDecisionTable(lines, options);
+  if (!/^sequencediagram\b/.test(type)) return [];
+  const { participants } = parseMermaidSequenceEntries(lines);
+  if (!participants.size) return [];
+  return buildMermaidSequenceDecisionTable(lines, participants, options);
+}
+
+function defaultTestMatrixRuleSettings() {
+  return {
+    editDecision: true,
+    retryIncrement: true,
+    inOut: false,
+    columnTitle: "label",
+    cellValue: "message",
+    fixedText: "Yes",
+  };
+}
+
+function readTestMatrixRuleSettings() {
+  const base = defaultTestMatrixRuleSettings();
+  try {
+    const stored = JSON.parse(localStorage.getItem(TEST_MATRIX_RULES_KEY) || "null");
+    if (stored && typeof stored === "object") {
+      const hasInOut = Object.prototype.hasOwnProperty.call(stored, "inOut");
+      for (const key of Object.keys(base)) {
+        if (typeof base[key] === "boolean" && typeof stored[key] === "boolean") base[key] = stored[key];
+        if (key === "columnTitle" && hasInOut && ["both", "label", "participant"].includes(stored[key])) base[key] = stored[key];
+        if (key === "cellValue" && hasInOut && ["message", "fixed"].includes(stored[key])) base[key] = stored[key];
+        if (key === "fixedText" && hasInOut && typeof stored[key] === "string") base[key] = stored[key];
+      }
+    }
+  } catch { /* storage unavailable */ }
+  return base;
+}
+
+function writeTestMatrixRuleSettings(settings) {
+  try { localStorage.setItem(TEST_MATRIX_RULES_KEY, JSON.stringify(settings)); } catch { /* storage unavailable */ }
+}
+
+function mermaidSequenceRetryAttempts(lines) {
+  let count = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!/retry|retries/i.test(line)) continue;
+    const m = line.match(/(\d+)\s*(?:x|times|retries|retry|attempts|attempt)\b/i)
+      || line.match(/(?:retry|retries|max|up to)\s*[:=]?\s*(\d+)\b/i);
+    const value = m ? Number(m[1]) : 1;
+    if (Number.isFinite(value) && value > 0) count = Math.max(count, value);
+  }
+  return Math.min(Math.max(count, 1), 10);
 }
 
 function mermaidParticipantColors(participants) {
@@ -8762,15 +9104,18 @@ function parseMermaidSequence(lines) {
 /* Sequence flow tree: alt/else blocks hold branches, other blocks stay linear. */
 function parseMermaidSequenceFlowTree(lines) {
   const rootItems = [];
-  const stack = [{ items: rootItems, block: null }];
+  const stack = [{ items: rootItems, block: null, retry: false }];
+  let blockSeq = 0;
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith("%%") || /^sequenceDiagram\b/i.test(line)) continue;
     let m = line.match(/^alt\b\s*(.*)$/i);
     if (m) {
-      const block = { branches: [{ condition: mermaidCleanText(m[1] || "alt") || "alt", items: [] }] };
+      blockSeq += 1;
+      const condition = mermaidCleanText(m[1] || "alt") || "alt";
+      const block = { id: blockSeq, label: condition, branches: [{ condition, items: [] }] };
       stack[stack.length - 1].items.push(block);
-      stack.push({ items: block.branches[0].items, block });
+      stack.push({ items: block.branches[0].items, block, retry: stack[stack.length - 1].retry });
       continue;
     }
     m = line.match(/^else\b\s*(.*)$/i);
@@ -8784,7 +9129,8 @@ function parseMermaidSequenceFlowTree(lines) {
       continue;
     }
     if (/^(?:opt|loop|par|critical|break|rect|box)\b/i.test(line)) {
-      stack.push({ items: stack[stack.length - 1].items, block: null });
+      const retry = stack[stack.length - 1].retry || (/^loop\b/i.test(line) && /retry|retries/i.test(line));
+      stack.push({ items: stack[stack.length - 1].items, block: null, retry });
       continue;
     }
     if (/^end\b/i.test(line)) {
@@ -8792,12 +9138,15 @@ function parseMermaidSequenceFlowTree(lines) {
       continue;
     }
     const entry = mermaidSequenceMessage(line);
-    if (entry) stack[stack.length - 1].items.push(entry);
+    if (entry) {
+      if (stack[stack.length - 1].retry || /retry|retries/i.test(entry.text)) entry.retry = true;
+      stack[stack.length - 1].items.push(entry);
+    }
   }
   return rootItems;
 }
 
-function collectMermaidSequenceFlows(items, entries, conditions, out, limit) {
+function collectMermaidSequenceFlows(items, entries, conditions, out, limit, decisions = []) {
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (item.branches) {
@@ -8805,13 +9154,19 @@ function collectMermaidSequenceFlows(items, entries, conditions, out, limit) {
       for (const branch of item.branches) {
         if (out.length >= limit) return;
         const nextConditions = branch.condition ? [...conditions, branch.condition] : conditions;
-        collectMermaidSequenceFlows(branch.items.concat(rest), entries, nextConditions, out, limit);
+        const nextDecisions = [...decisions, {
+          blockId: item.id,
+          label: item.label || "Alt",
+          condition: branch.condition || "",
+          at: entries.length,
+        }];
+        collectMermaidSequenceFlows(branch.items.concat(rest), entries, nextConditions, out, limit, nextDecisions);
       }
       return;
     }
     entries = entries.concat(item);
   }
-  if (entries.length) out.push({ entries, conditions });
+  if (entries.length) out.push({ entries, conditions, decisions });
 }
 
 function parseMermaidClass(lines) {
@@ -9054,6 +9409,24 @@ function appendMermaidIdCell(td, text, colors) {
   });
 }
 
+function syncTestMatrixRulesPanel() {
+  const panel = $("#testMatrixRulesPanel");
+  if (!panel) return;
+  const settings = state.testMatrix.ruleSettings || defaultTestMatrixRuleSettings();
+  for (const control of panel.querySelectorAll("[data-rule]")) {
+    const key = control.dataset.rule;
+    if (control.type === "checkbox") control.checked = settings[key] !== false;
+    else if (control.tagName === "SELECT") {
+      const fallback = key === "columnTitle" ? "both" : "fixed";
+      control.value = settings[key] || fallback;
+    } else {
+      control.value = settings[key] ?? "";
+    }
+  }
+  const fixedWrap = $("#testMatrixFixedTextWrap");
+  if (fixedWrap) fixedWrap.hidden = settings.cellValue !== "fixed";
+}
+
 function renderMermaidTables(tables, show, emptyText) {
   const wrap = $("#testMatrixTableWrap");
   const host = $("#testMatrixTable");
@@ -9082,13 +9455,22 @@ function renderMermaidTables(tables, show, emptyText) {
       title.textContent = table.title;
       section.appendChild(title);
       const tableEl = document.createElement("table");
+      if (state.testMatrix.tableMode === "decision") tableEl.classList.add("matrix-decision-table");
+      const ruleSettings = state.testMatrix.ruleSettings || defaultTestMatrixRuleSettings();
+      const editable = !table.readOnly
+        && state.testMatrix.tableMode === "decision"
+        && ruleSettings.editDecision !== false;
+      if (editable) tableEl.classList.add("matrix-rules-table");
       const thead = document.createElement("thead");
       const headRow = document.createElement("tr");
       table.columns.forEach((col, colIndex) => {
         const th = document.createElement("th");
         th.scope = "col";
         const color = table.headerColors && table.headerColors[colIndex];
-        if (color) {
+        if (color && state.testMatrix.tableMode === "decision") {
+          th.style.borderTop = `3px solid ${color}`;
+          th.textContent = col;
+        } else if (color) {
           const chip = document.createElement("span");
           chip.className = "mermaid-id-chip";
           chip.style.background = color;
@@ -9096,6 +9478,14 @@ function renderMermaidTables(tables, show, emptyText) {
           th.appendChild(chip);
         } else {
           th.textContent = col;
+        }
+        if (editable) {
+          th.contentEditable = "true";
+          th.spellcheck = false;
+          th.title = "Click to edit this column title";
+          th.addEventListener("input", () => {
+            table.columns[colIndex] = (th.innerText || "").replace(/\r?\n/g, " ").trim();
+          });
         }
         headRow.appendChild(th);
       });
@@ -9113,6 +9503,29 @@ function renderMermaidTables(tables, show, emptyText) {
             td.textContent = value;
           }
           if (table.multiline) td.classList.add("matrix-cell-lines");
+          if (state.testMatrix.tableMode === "decision") {
+            if (value === "—" || value === "") {
+              td.classList.add("matrix-cell-empty");
+            } else {
+              const role = Array.isArray(table.columnRoles) ? table.columnRoles[i] : "";
+              if (role === "state") td.classList.add("matrix-cell-decision");
+              else if (role === "result" || role === "flow") td.classList.add("matrix-cell-result");
+              else if (role === "retry") td.classList.add("matrix-cell-retry");
+              else if (role === "value") td.classList.add("matrix-cell-value");
+              else if (i === table.resultColumn) td.classList.add("matrix-cell-result");
+              else if (i === table.retryColumn) td.classList.add("matrix-cell-retry");
+              else if (Array.isArray(table.decisionColumns) && table.decisionColumns.includes(i)) td.classList.add("matrix-cell-decision");
+              else td.classList.add("matrix-cell-value");
+            }
+          }
+          if (editable) {
+            td.contentEditable = "true";
+            td.spellcheck = false;
+            td.title = "Click to edit this cell before CSV export";
+            td.addEventListener("input", () => {
+              row[i] = td.innerText.replace(/\r?\n/g, " ").trim();
+            });
+          }
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -9121,6 +9534,12 @@ function renderMermaidTables(tables, show, emptyText) {
       section.appendChild(tableEl);
       host.appendChild(section);
     }
+  }
+  const rulesPanel = $("#testMatrixRulesPanel");
+  if (rulesPanel) {
+    const showSettings = state.testMatrix.tableMode === "decision";
+    rulesPanel.hidden = !showSettings;
+    if (showSettings) syncTestMatrixRulesPanel();
   }
   if (show !== false) wrap.hidden = false;
 }
@@ -9156,6 +9575,8 @@ function exportMermaidTableCsv(onlyMessages) {
 function hideMermaidTable() {
   const wrap = $("#testMatrixTableWrap");
   if (wrap) wrap.hidden = true;
+  const rulesPanel = $("#testMatrixRulesPanel");
+  if (rulesPanel) rulesPanel.hidden = true;
   state.testMatrix.tableMode = "";
   $("#testMatrixMatrixBtn")?.setAttribute("aria-pressed", "false");
   $("#testMatrixDecisionBtn")?.setAttribute("aria-pressed", "false");
@@ -9191,10 +9612,81 @@ function renderMermaidDecisionTable(show) {
   if (!input) return;
   setMermaidTableMode("decision");
   renderMermaidTables(
-    buildMermaidDecisionTable(input.value),
+    buildMermaidDecisionTable(input.value, state.testMatrix.ruleSettings),
     show,
-    "No decisions found. Use a sequenceDiagram with messages.",
+    "No decisions found. Use a sequenceDiagram with messages or a flowchart.",
   );
+}
+
+function addDecisionRow() {
+  if (state.testMatrix.tableMode !== "decision") return;
+  const table = (state.testMatrix.tables || [])[0];
+  if (!table) return;
+  table.rows = table.rows || [];
+  table.rows.push(table.columns.map(() => ""));
+  state.testMatrix.decisionSelection = { row: table.rows.length - 1, col: -1 };
+  renderMermaidTables(state.testMatrix.tables, true);
+}
+
+function addDecisionColumn() {
+  if (state.testMatrix.tableMode !== "decision") return;
+  const table = (state.testMatrix.tables || [])[0];
+  if (!table) return;
+  const names = new Set(table.columns);
+  let index = 1;
+  while (names.has(`Column ${index}`)) index += 1;
+  const title = `Column ${index}`;
+  const resultIndex = table.resultColumn === table.columns.length - 1
+    ? table.resultColumn
+    : table.columns.length;
+  table.columns.splice(resultIndex, 0, title);
+  if (table.headerColors) table.headerColors.splice(resultIndex, 0, null);
+  if (Array.isArray(table.columnRoles)) table.columnRoles.splice(resultIndex, 0, "value");
+  for (const row of table.rows) row.splice(resultIndex, 0, "");
+  if (typeof table.resultColumn === "number" && resultIndex <= table.resultColumn) table.resultColumn += 1;
+  if (Array.isArray(table.decisionColumns)) {
+    table.decisionColumns = table.decisionColumns.map((col) => (col >= resultIndex ? col + 1 : col));
+  }
+  state.testMatrix.decisionSelection = { row: -1, col: resultIndex };
+  renderMermaidTables(state.testMatrix.tables, true);
+}
+
+function removeDecisionRow() {
+  if (state.testMatrix.tableMode !== "decision") return;
+  const table = (state.testMatrix.tables || [])[0];
+  if (!table || !table.rows || !table.rows.length) return;
+  const selected = state.testMatrix.decisionSelection;
+  const index = selected && selected.row >= 0 && selected.row < table.rows.length
+    ? selected.row
+    : table.rows.length - 1;
+  table.rows.splice(index, 1);
+  state.testMatrix.decisionSelection = { row: -1, col: selected ? selected.col : -1 };
+  renderMermaidTables(state.testMatrix.tables, true);
+}
+
+function removeDecisionColumn() {
+  if (state.testMatrix.tableMode !== "decision") return;
+  const table = (state.testMatrix.tables || [])[0];
+  if (!table || !table.columns || !table.columns.length) return;
+  const selected = state.testMatrix.decisionSelection;
+  const index = selected && selected.col >= 0 && selected.col < table.columns.length
+    ? selected.col
+    : table.columns.length - 1;
+  table.columns.splice(index, 1);
+  if (table.headerColors) table.headerColors.splice(index, 1);
+  if (Array.isArray(table.columnRoles)) table.columnRoles.splice(index, 1);
+  for (const row of table.rows) row.splice(index, 1);
+  if (table.retryColumn === index) table.retryColumn = -1;
+  else if (table.retryColumn > index) table.retryColumn -= 1;
+  if (Array.isArray(table.decisionColumns)) {
+    table.decisionColumns = table.decisionColumns
+      .filter((col) => col !== index)
+      .map((col) => (col > index ? col - 1 : col));
+  }
+  if (table.resultColumn === index) table.resultColumn = table.columns.length - 1;
+  else if (table.resultColumn > index) table.resultColumn -= 1;
+  state.testMatrix.decisionSelection = { row: selected ? selected.row : -1, col: -1 };
+  renderMermaidTables(state.testMatrix.tables, true);
 }
 
 function syncMermaidPaneVisibility() {
@@ -9313,8 +9805,8 @@ function onMermaidAnimationSettingsChanged() {
 function clearMermaidAnimationClasses() {
   const preview = $("#testMatrixPreview");
   if (!preview) return;
-  preview.querySelectorAll(".matrix-step-active, .matrix-step-done").forEach((el) => {
-    el.classList.remove("matrix-step-active", "matrix-step-done");
+  preview.querySelectorAll(".matrix-step-active, .matrix-step-done, .matrix-box-active").forEach((el) => {
+    el.classList.remove("matrix-step-active", "matrix-step-done", "matrix-box-active");
   });
 }
 
@@ -9345,7 +9837,7 @@ function buildMermaidAnimationPlan(source) {
     const flows = [];
     collectMermaidSequenceFlows(tree, [], [], flows, 500);
     if (!flows.length) return null;
-    if (flows.length === 1) return flows[0].entries.map((entry) => entry.__step);
+    if (flows.length === 1) return flows[0].entries.map((entry) => ({ index: entry.__step, replay: false }));
     let prefixLen = flows[0].entries.length;
     for (let i = 1; i < flows.length; i += 1) {
       let j = 0;
@@ -9387,6 +9879,43 @@ function mermaidStepElementGroups(svg, source) {
   return [...svg.querySelectorAll("path")].map((path) => [path]);
 }
 
+function mermaidStepBoxes(svg, source) {
+  const lines = mermaidSourceLines(source);
+  const first = lines.map((l) => l.trim()).find((l) => l && !l.startsWith("%%")) || "";
+  if (/^sequencediagram\b/i.test(first)) {
+    const marks = [...svg.querySelectorAll(".messageLine0, .messageLine1")];
+    const { participants, entries } = parseMermaidSequenceEntries(lines);
+    const labelOf = (id) => {
+      const participant = participants.get(id);
+      return participant && participant.label ? participant.label : id;
+    };
+    const boxes = [...svg.querySelectorAll(".actor-top")];
+    return marks.map((mark, index) => {
+      const to = mark.getAttribute("data-to") || entries[index]?.to || "";
+      const target = boxes.find((box) => box.getAttribute("name") === to)
+        || boxes.find((box) => (box.textContent || "").trim() === labelOf(to));
+      return target ? [target] : [];
+    });
+  }
+  if (/^(flowchart|graph)\b/.test(first)) {
+    const { nodes, edges } = parseMermaidFlowData(lines);
+    const nodeEls = [...svg.querySelectorAll(".node")];
+    return edges.map(([, to]) => {
+      const node = nodes.get(to);
+      const label = node && node.label ? node.label : to;
+      const group = nodeEls.find((el) => {
+        const id = el.getAttribute("id") || "";
+        return id.split("-").includes(to) || (el.textContent || "").trim().includes(label);
+      });
+      if (!group) return [];
+      const shapes = [...group.querySelectorAll("rect, polygon, circle, ellipse")]
+        .filter((shape) => !shape.closest(".label"));
+      return shapes.length ? shapes : [group];
+    });
+  }
+  return [];
+}
+
 function startMermaidAnimation() {
   stopMermaidAnimation();
   const preview = $("#testMatrixPreview");
@@ -9395,6 +9924,7 @@ function startMermaidAnimation() {
   const source = $("#testMatrixInput")?.value || state.testMatrix.source || "";
   const groups = mermaidStepElementGroups(svg, source);
   if (!groups.length) return;
+  const boxGroups = mermaidStepBoxes(svg, source);
   const parsed = buildMermaidAnimationPlan(source);
   const timeline = parsed || groups.map((_, index) => ({ index, replay: false }));
   const steps = timeline.filter((step) => step && step.index >= 0 && step.index < groups.length);
@@ -9402,6 +9932,7 @@ function startMermaidAnimation() {
   const cfg = mermaidAnimationConfig();
   let pos = 0;
   let currentEls = [];
+  let currentBoxes = [];
   let previousReplay = false;
   const tick = () => {
     if (!state.testMatrix.animate) return;
@@ -9409,6 +9940,8 @@ function startMermaidAnimation() {
       el.classList.remove("matrix-step-active");
       if (!previousReplay) el.classList.add("matrix-step-done");
     }
+    for (const el of currentBoxes) el.classList.remove("matrix-box-active");
+    currentBoxes = [];
     if (pos >= steps.length) {
       if (cfg.playMode === "once") {
         state.testMatrix.animate = false;
@@ -9425,6 +9958,7 @@ function startMermaidAnimation() {
         clearMermaidAnimationClasses();
         pos = 0;
         currentEls = [];
+        currentBoxes = [];
         previousReplay = false;
         tick();
       }, cfg.repeatDelay);
@@ -9438,6 +9972,8 @@ function startMermaidAnimation() {
       el.classList.remove("matrix-step-done");
       el.classList.add("matrix-step-active");
     }
+    currentBoxes = boxGroups[step.index] || [];
+    for (const el of currentBoxes) el.classList.add("matrix-box-active");
     mermaidAnimateTimer = setTimeout(tick, step.replay ? cfg.replayDelay : cfg.stepDelay);
   };
   tick();
@@ -9615,37 +10151,23 @@ function writeSavedTestMatrices(list) {
   try { localStorage.setItem(TEST_MATRIX_SAVED_KEY, JSON.stringify(list)); } catch { /* storage unavailable */ }
 }
 
-function renderTestMatrixSavedList() {
-  const list = $("#testMatrixSavedList");
-  if (!list) return;
+function renderTestMatrixSelect() {
+  const select = $("#testMatrixSelect");
+  if (!select) return;
   const saved = readSavedTestMatrices();
-  list.innerHTML = "";
-  if (!saved.length) {
-    const p = document.createElement("p");
-    p.className = "empty";
-    p.textContent = "No saved matrices yet.";
-    list.appendChild(p);
-    return;
-  }
+  select.innerHTML = "";
+  const defaultOption = document.createElement("option");
+  defaultOption.value = "";
+  defaultOption.textContent = "Default";
+  select.appendChild(defaultOption);
   for (const item of saved) {
-    const row = document.createElement("div");
-    row.className = "matrix-saved-item" + (item.id === state.testMatrix.savedId ? " active" : "");
-    const loadBtn = document.createElement("button");
-    loadBtn.type = "button";
-    loadBtn.className = "matrix-saved-load";
-    loadBtn.textContent = item.name;
-    loadBtn.title = `Load "${item.name}"`;
-    loadBtn.addEventListener("click", () => loadSavedTestMatrix(item.id));
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "matrix-saved-del";
-    delBtn.textContent = "✕";
-    delBtn.title = `Delete "${item.name}"`;
-    delBtn.setAttribute("aria-label", `Delete "${item.name}"`);
-    delBtn.addEventListener("click", () => deleteSavedTestMatrix(item.id));
-    row.append(loadBtn, delBtn);
-    list.appendChild(row);
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = item.name;
+    select.appendChild(option);
   }
+  const active = saved.some((item) => item.id === state.testMatrix.savedId) ? state.testMatrix.savedId : "";
+  select.value = active;
 }
 
 function syncTestMatrixTools() {
@@ -9654,7 +10176,7 @@ function syncTestMatrixTools() {
     const saved = readSavedTestMatrices().find((item) => item.id === state.testMatrix.savedId);
     if (saved) nameInput.value = saved.name;
   }
-  renderTestMatrixSavedList();
+  renderTestMatrixSelect();
 }
 
 function refreshTestMatrixTable() {
@@ -9684,7 +10206,7 @@ function saveTestMatrix() {
   state.testMatrix.source = source;
   if (nameInput) nameInput.value = name;
   writeSavedTestMatrices(saved);
-  renderTestMatrixSavedList();
+  renderTestMatrixSelect();
   toast(`Saved matrix "${name}"`);
 }
 
@@ -9698,23 +10220,13 @@ function loadSavedTestMatrix(id) {
   if (input) input.value = saved.source;
   const nameInput = $("#testMatrixName");
   if (nameInput) nameInput.value = saved.name;
-  renderTestMatrixSavedList();
+  renderTestMatrixSelect();
   renderMermaidDiagram();
   refreshTestMatrixTable();
   toast(`Loaded matrix "${saved.name}"`);
 }
 
-function deleteSavedTestMatrix(id) {
-  const saved = readSavedTestMatrices();
-  const target = saved.find((item) => item.id === id);
-  if (!target) return;
-  writeSavedTestMatrices(saved.filter((item) => item.id !== id));
-  if (state.testMatrix.savedId === id) state.testMatrix.savedId = null;
-  renderTestMatrixSavedList();
-  toast(`Deleted matrix "${target.name}"`);
-}
-
-function newTestMatrix() {
+function loadDefaultTestMatrix() {
   const input = $("#testMatrixInput");
   const nameInput = $("#testMatrixName");
   state.testMatrix.savedId = null;
@@ -9722,9 +10234,13 @@ function newTestMatrix() {
   state.testMatrix.renderedSource = "";
   if (input) input.value = MERMAID_DEFAULT_SOURCE;
   if (nameInput) nameInput.value = "";
-  renderTestMatrixSavedList();
+  renderTestMatrixSelect();
   renderMermaidDiagram();
   refreshTestMatrixTable();
+}
+
+function newTestMatrix() {
+  loadDefaultTestMatrix();
 }
 
 function openTestMatrix() {
@@ -9817,6 +10333,8 @@ function wireTestMatrixTool() {
   let stored = null;
   try { stored = localStorage.getItem(TEST_MATRIX_LAYOUT_KEY); } catch { /* storage unavailable */ }
   applyMermaidLayout(stored === "bottom" ? "bottom" : "side", false);
+  state.testMatrix.ruleSettings = readTestMatrixRuleSettings();
+  syncTestMatrixRulesPanel();
   const input = $("#testMatrixInput");
   if (input) input.value = state.testMatrix.source;
 
@@ -9824,6 +10342,32 @@ function wireTestMatrixTool() {
   syncTestMatrixTools();
   applyMermaidAnimate();
   wireMermaidResize();
+  $("#testMatrixRulesPanel")?.addEventListener("change", (event) => {
+    const control = event.target;
+    if (!control || !control.dataset || !control.dataset.rule) return;
+    const key = control.dataset.rule;
+    state.testMatrix.ruleSettings[key] = control.type === "checkbox" ? control.checked : control.value;
+    writeTestMatrixRuleSettings(state.testMatrix.ruleSettings);
+    syncTestMatrixRulesPanel();
+    if (key === "editDecision") {
+      if (state.testMatrix.tableMode === "decision") renderMermaidTables(state.testMatrix.tables || [], true);
+      return;
+    }
+    refreshTestMatrixTable();
+  });
+  $("#testMatrixAddRowBtn")?.addEventListener("click", addDecisionRow);
+  $("#testMatrixAddColumnBtn")?.addEventListener("click", addDecisionColumn);
+  $("#testMatrixRemoveRowBtn")?.addEventListener("click", removeDecisionRow);
+  $("#testMatrixRemoveColumnBtn")?.addEventListener("click", removeDecisionColumn);
+  $("#testMatrixTable")?.addEventListener("click", (event) => {
+    const cell = event.target.closest && event.target.closest("td, th");
+    if (!cell) return;
+    const row = cell.closest("tr");
+    const rowIndex = row && row.parentElement && row.parentElement.tagName === "TBODY"
+      ? [...row.parentElement.children].indexOf(row)
+      : -1;
+    state.testMatrix.decisionSelection = { row: rowIndex, col: cell.cellIndex };
+  });
   $("#testMatrixLayoutBtn")?.addEventListener("click", () => {
     applyMermaidLayout(state.testMatrix.layout === "side" ? "bottom" : "side");
   });
@@ -9850,12 +10394,10 @@ function wireTestMatrixTool() {
     setTimeout(() => $("#settingAnimStepDelay")?.focus(), 50);
   });
   $("#testMatrixSaveBtn")?.addEventListener("click", saveTestMatrix);
-  $("#testMatrixListBtn")?.addEventListener("click", () => {
-    const list = $("#testMatrixSavedList");
-    if (!list) return;
-    list.hidden = !list.hidden;
-    $("#testMatrixListBtn")?.setAttribute("aria-pressed", String(!list.hidden));
-    if (!list.hidden) renderTestMatrixSavedList();
+  $("#testMatrixSelect")?.addEventListener("change", (event) => {
+    const id = event.target.value;
+    if (id) loadSavedTestMatrix(id);
+    else loadDefaultTestMatrix();
   });
   $("#testMatrixNewBtn")?.addEventListener("click", newTestMatrix);
   $("#testMatrixName")?.addEventListener("keydown", (event) => {
@@ -9885,7 +10427,11 @@ function wireTestMatrixTool() {
   $("#testMatrixZoomInBtn")?.addEventListener("click", () => {
     setMermaidZoom(mermaidZoomValue() + MERMAID_ZOOM_STEP);
   });
-  $("#testMatrixZoomResetBtn")?.addEventListener("click", () => setMermaidZoom(1));
+  $("#testMatrixZoomResetBtn")?.addEventListener("click", () => {
+    setMermaidZoom(1);
+    state.testMatrix.animate = false;
+    applyMermaidAnimate();
+  });
   $("#testMatrixErrorClose")?.addEventListener("click", hideMermaidError);
   $("#testMatrixPreview")?.addEventListener("wheel", (event) => {
     if (!event.ctrlKey && !event.metaKey) return;

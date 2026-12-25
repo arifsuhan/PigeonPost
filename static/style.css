@@ -1328,27 +1328,12 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .matrix-diagram-preview.mermaid-animate:not(.anim-no-text) svg .messageText.matrix-step-done {
   fill: var(--mp-anim-done) !important;
 }
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node rect,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node polygon,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node circle,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node ellipse,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .actor,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .labelBox,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .classGroup rect,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .entityBox {
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .matrix-box-active,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .matrix-box-active rect,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .matrix-box-active polygon,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .matrix-box-active circle,
+.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .matrix-box-active ellipse {
   animation: matrixBoxPulse var(--mp-anim-box-speed) ease-in-out infinite;
-}
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) rect,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) polygon,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) circle,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(2n) ellipse {
-  animation-delay: calc(var(--mp-anim-box-speed) / 4);
-}
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) rect,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) polygon,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) circle,
-.matrix-diagram-preview.mermaid-animate:not(.anim-no-box) svg .node:nth-child(3n) ellipse {
-  animation-delay: calc(var(--mp-anim-box-speed) / 2);
 }
 .matrix-diagram-preview .empty { white-space: pre-wrap; overflow-wrap: anywhere; }
 .matrix-diagram-body[hidden],
@@ -1428,7 +1413,31 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
 .matrix-diagram-table td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; vertical-align: top; }
 .matrix-diagram-table th { background: var(--panel); font-weight: 600; white-space: nowrap; }
 .matrix-diagram-table td { overflow-wrap: anywhere; }
+.matrix-diagram-table table.matrix-decision-table th { white-space: normal; }
+.matrix-diagram-table table.matrix-decision-table th,
+.matrix-diagram-table table.matrix-decision-table td { min-width: 130px; overflow-wrap: break-word; }
+.matrix-diagram-table table.matrix-decision-table td.matrix-cell-empty { color: var(--muted); background: transparent; }
+.matrix-diagram-table table.matrix-decision-table td.matrix-cell-value { background: rgba(63, 185, 80, 0.14); }
+.matrix-diagram-table table.matrix-decision-table td.matrix-cell-decision { background: rgba(88, 166, 255, 0.14); }
+.matrix-diagram-table table.matrix-decision-table td.matrix-cell-result { background: rgba(255, 108, 55, 0.14); }
+.matrix-diagram-table table.matrix-decision-table td.matrix-cell-retry { background: rgba(210, 153, 34, 0.16); }
 .matrix-diagram-table td.matrix-cell-lines { white-space: pre-line; }
+.matrix-diagram-table table.matrix-rules-table th { font-weight: 700; }
+.matrix-diagram-table table.matrix-rules-table td[contenteditable="true"] { cursor: text; }
+.matrix-diagram-table table.matrix-rules-table td[contenteditable="true"]:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: var(--panel-2); }
+.matrix-rules-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.matrix-rules-panel[hidden] { display: none; }
+.matrix-rules-panel label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.matrix-rules-panel label[hidden] { display: none; }
+.matrix-rules-panel .matrix-rule-input { width: 96px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--panel-2); color: var(--text); font-size: 12px; }
 .matrix-diagram-table .empty { margin: 0; color: var(--muted); }
 .mermaid-id-chip {
   display: inline-block;
@@ -1442,7 +1451,8 @@ mark.search-hit.current { background: #f59e0b; color: #000; }
   white-space: nowrap;
 }
 .matrix-saved-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; }
-.matrix-saved-tools input {
+.matrix-saved-tools input,
+.matrix-saved-tools select {
   flex: 1 1 160px;
   min-width: 120px;
   padding: 5px 8px;

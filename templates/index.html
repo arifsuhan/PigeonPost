@@ -850,7 +850,7 @@
         <div class="ds-head-actions">
           <button id="testMatrixDiagramBtn" class="btn small ghost" type="button" title="Hide the Mermaid syntax" aria-pressed="true">Diagram</button>
           <button id="testMatrixMatrixBtn" class="btn small ghost" type="button" title="Show or hide the pair-wise tables from the Mermaid syntax" aria-pressed="false">Pair Wise</button>
-          <button id="testMatrixDecisionBtn" class="btn small ghost" type="button" title="Show or hide the decision table: participant labels as columns, messages as cells" aria-pressed="false">Decision Table</button>
+          <button id="testMatrixDecisionBtn" class="btn small ghost" type="button" title="Show or hide the decision table: one row for each flow path" aria-pressed="false">Decision Table</button>
           <button id="testMatrixLayoutBtn" class="btn small ghost" type="button" title="Show the rendered diagram at the bottom">Bottom</button>
           <button id="testMatrixRenderBtn" class="btn small" type="button" title="Render the diagram. Click again to hide it." aria-pressed="true">Render</button>
           <button id="testMatrixOpenTabBtn" class="btn small ghost" type="button" title="Open Test Matrix in a new browser tab">Open in new tab</button>
@@ -861,10 +861,11 @@
       <div class="matrix-saved-tools">
         <input id="testMatrixName" type="text" placeholder="Matrix name" aria-label="Matrix name" autocomplete="off" spellcheck="false" />
         <button id="testMatrixSaveBtn" class="btn small" type="button" title="Save this matrix to the list">Save</button>
-        <button id="testMatrixListBtn" class="btn small ghost" type="button" title="Show saved matrices" aria-pressed="false">List</button>
+        <select id="testMatrixSelect" class="matrix-saved-select" aria-label="Select a diagram" title="Select the default diagram or a saved diagram">
+          <option value="">Default</option>
+        </select>
         <button id="testMatrixNewBtn" class="btn small ghost" type="button" title="Start a new matrix">New</button>
       </div>
-      <div id="testMatrixSavedList" class="matrix-saved-list" hidden></div>
 
       <div id="testMatrixBody" class="matrix-diagram-body side">
         <label id="testMatrixSourceWrap" class="field matrix-diagram-source">
@@ -879,7 +880,7 @@
               <button id="testMatrixZoomOutBtn" class="btn small ghost" type="button" title="Zoom out" aria-label="Zoom out">−</button>
               <span id="testMatrixZoomLabel" class="matrix-zoom-label" aria-live="polite">100%</span>
               <button id="testMatrixZoomInBtn" class="btn small ghost" type="button" title="Zoom in" aria-label="Zoom in">+</button>
-              <button id="testMatrixZoomResetBtn" class="btn small ghost" type="button" title="Reset zoom to 100%">Reset</button>
+              <button id="testMatrixZoomResetBtn" class="btn small ghost" type="button" title="Reset zoom to 100% and stop the animation">Reset</button>
               <button id="testMatrixAnimateBtn" class="btn small ghost" type="button" title="Animate the diagram flow" aria-pressed="false">Animate</button>
               <button id="testMatrixSettingsBtn" class="btn small ghost" type="button" title="Open the animation settings">Settings</button>
             </div>
@@ -898,8 +899,36 @@
         <div class="matrix-table-head">
           <span id="testMatrixTableLabel" class="field-label">Pair Wise</span>
           <div class="matrix-table-actions">
-            <button id="testMatrixExportCsvBtn" class="btn small ghost" type="button" title="Download all sections of this table as a CSV file" disabled>Export CSV</button>
+            <button id="testMatrixExportCsvBtn" class="btn small ghost" type="button" title="Download all sections of this table as a CSV file. When cell edits are on, they are included." disabled>Export CSV</button>
             <button id="testMatrixExportMessagesCsvBtn" class="btn small ghost" type="button" title="Download only the Messages section as a CSV file" hidden disabled>Export Messages CSV</button>
+          </div>
+        </div>
+        <div id="testMatrixRulesPanel" class="matrix-rules-panel" hidden>
+          <span class="field-label">Rule settings</span>
+          <label><input type="checkbox" data-rule="editDecision" checked /> Edit</label>
+          <label><input type="checkbox" data-rule="retryIncrement" checked /> With Loop</label>
+          <label><input type="checkbox" data-rule="inOut" /> IN_OUT</label>
+          <label class="matrix-rule-select">Column title
+            <select data-rule="columnTitle" aria-label="Decision table column title">
+              <option value="both">Participant, label</option>
+              <option value="label">Label</option>
+              <option value="participant">Participant</option>
+            </select>
+          </label>
+          <label class="matrix-rule-select">Cell value
+            <select data-rule="cellValue" aria-label="Decision table cell value">
+              <option value="message">Message text</option>
+              <option value="fixed">Fixed</option>
+            </select>
+          </label>
+          <label id="testMatrixFixedTextWrap" class="matrix-rule-select" hidden>Fixed text
+            <input class="matrix-rule-input" type="text" data-rule="fixedText" aria-label="Fixed cell value" autocomplete="off" spellcheck="false" />
+          </label>
+          <div class="matrix-table-actions">
+            <button id="testMatrixAddRowBtn" class="btn small ghost" type="button" title="Add a row to the Decision Table">Add row</button>
+            <button id="testMatrixAddColumnBtn" class="btn small ghost" type="button" title="Add a column to the Decision Table">Add column</button>
+            <button id="testMatrixRemoveRowBtn" class="btn small ghost" type="button" title="Remove the selected row or the last row">Remove row</button>
+            <button id="testMatrixRemoveColumnBtn" class="btn small ghost" type="button" title="Remove the selected column or the last column">Remove column</button>
           </div>
         </div>
         <div id="testMatrixTable" class="matrix-diagram-table"></div>
